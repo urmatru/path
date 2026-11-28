@@ -68,14 +68,13 @@ static inline void make_allocated(block_mem_t** bmt) {
 }
 	
 block_mem_t* free_block_finder(size_t required_size) { 
-	if (free_list_head == NULL) return NULL;		// USES NON-ACTUAL HEAD DATA AFTER MERGING
-	block_mem_t** curr = &free_list_head;		// LOL	
+	if (free_list_head == NULL) return NULL;
+	block_mem_t** curr = &free_list_head;			
 
-	while (*curr != NULL) {  
+	while (*curr != NULL) {     // what if only one block exists  
 		if (get_size(*curr) >= required_size) {
 			block_mem_t* found = *curr;
 			np = get_links(found);
-			*curr = np->next;
 			return found;	
 		}
 		np = get_links(*curr);
@@ -87,6 +86,10 @@ block_mem_t* free_block_finder(size_t required_size) {
 
 void myfree(void* ptr) {  // only freeded blocks or blocks after splitting
 	if (ptr == NULL) return;
+    if (!is_allocated((block_mem_t*)ptr - 1)) {
+            fprintf(stderr, "double free detected\n");
+            exit(1);
+    }
 
 	block_mem_t* bmt_ptr = (block_mem_t*)ptr - 1;
 	np = get_links(bmt_ptr);
@@ -133,25 +136,25 @@ void myfree(void* ptr) {  // only freeded blocks or blocks after splitting
 		}
 	}
 
-	free_links_t* np2;
     if (free_checker && !bitted) {
 		fprintf(stderr, "MERGING\n");  
 		switch(free_checker) {				// NO FREE LIST HEAD CHANGING IN CASES! FIRST STEP
 			case 1:	// left
 				next_block->size += bmt_ptr->size;
-				fprintf(stderr, "case 1: size check: %zu\n", get_size(next_block));
-				np = get_links(next_block);
-				np2 = get_links(bmt_ptr);
+				fprintf(stderr, "case 1: size check: %zu\n",get_size(next_block));
                 break;
-            case 2:
-                break; 
-
+            case 2: // right
+                bmt_ptr->size += prev_block->size;         
+				fprintf(stderr, "case 2: size check: %zu\n", get_size(bmt_ptr));
+               break; 
             case 3:
+                bmt_ptr->size += (prev_block->size + next_block->size);         // right
                 break;
-
-
             }
      }
+
+     make_free(&bmt_ptr);
+     
 }
 
 
@@ -225,6 +228,7 @@ void* myalloc(size_t size) {
 		size_t needed_total = asize + sizeof(block_mem_t); 
 		if (needed_total == get_size(free_block)) { // REUSE ALGHORITHM
 			fprintf(stderr, "SAME SIZE REUSE\n");
+            make_allocated(&free_block);
 			return (void*)(free_block + 1); 
 		} else if (needed_total <= free_size && (free_size - needed_total) >= MIN_BLOCK_SIZE) { //  needed_total for free_block  | remander for new block
    			// printf("%zu < (%zu - %zu))\n", asize, free_block->size, MIN_BLOCK_SIZE);
@@ -236,7 +240,7 @@ void* myalloc(size_t size) {
 			size_t left_size = free_size - (asize + sizeof(block_mem_t)); 
 			bitted_part = (block_mem_t*)((char*)free_block + (asize + MIN_BLOCK_SIZE));     // BEFORE BP OUR AFTER FREE
 			bitted_part->size = left_size;
-			fprintf(stderr, "BITTER_PART->SIZE CHECK: %zu\n", get_size(bitted_part));
+			fprintf(stderr, "BITTED_PART->SIZE CHECK: %zu\n", get_size(bitted_part));
 			//  LOCAL FREE 
 
 			myfree(bitted_part);
@@ -301,14 +305,15 @@ int main(/*int argc, char* argv[]*/) {
 		block_mem_t* memtest = (block_mem_t*)test1 - 1;
 		printf("RAZMER: %zu\n", get_size(memtest));
 	}
-	char* test2 = myalloc(size2); 	
+
+	char* test2 = myalloc(size2);  // how he reused if there are no free blocks 
 	if (test2 != NULL) {
 		block_mem_t* memtest = (block_mem_t*)test2 - 1;
 		printf("RAZMER: %zu\n", get_size(memtest));
 	}
 
-	myfree(test2); 
-	myfree(test1);	// free block size supposed to be 64 bytes
+	myfree(test2);  // OK 
+	myfree(test1);	// Double free...
 	// Free block size 64 - true
 
 	printf("THIRD STEP IS OK\n"); 
@@ -323,7 +328,7 @@ int main(/*int argc, char* argv[]*/) {
 	char* test3 = myalloc(size3); // 64b block was find, bitted to 32
 	if (test3 != NULL) {
 		block_mem_t* memtest = (block_mem_t*)test3 - 1; // reuse - true
-		printf("RAZMER test3: %zu\n", get_size(memtest)); // 32 true
+		printf("RAZMER test3: %zu\n", get_size(memtest)); // REUSED 64 BLOCK,  bititng->NEW BLOCK IN LIST
 	}	
 
 	//  
@@ -340,7 +345,7 @@ int main(/*int argc, char* argv[]*/) {
 
 	*/ 
 
-	char* test4 = myalloc(size4); 
+	char* test4 = myalloc(size4); //something wrong 
 	if (test4 != NULL) {
 		block_mem_t* memtest = (block_mem_t*)test4 - 1;
 		printf("RAZMER: %zu\n", get_size(memtest));
