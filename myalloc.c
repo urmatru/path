@@ -87,6 +87,7 @@ block_mem_t* free_block_finder(size_t required_size) {
 	return NULL;
 }
 
+bool test3_checker = false;
 
 void myfree(void* ptr) {  // only freeded blocks or blocks after splitting
 	if (ptr == NULL) return;
@@ -94,6 +95,12 @@ void myfree(void* ptr) {  // only freeded blocks or blocks after splitting
             fprintf(stderr, "double free detected\n");
             exit(1);
     }
+    if (test3_checker == true) {
+        block_mem_t* hdr = (block_mem_t*)ptr - 1;
+        fprintf(stderr, "[TEST 3]: hdr=%p, ptr=%p, size=0x%zx, bit0 = %zu\n", 
+             (void*)hdr, (void*)ptr, (size_t)hdr->size, (size_t)(hdr->size & 1));  
+    }
+
 
 	block_mem_t* bmt_ptr = (block_mem_t*)ptr - 1;
 	np = get_links(bmt_ptr);
@@ -137,21 +144,30 @@ void myfree(void* ptr) {  // only freeded blocks or blocks after splitting
 	}
 
     if (free_checker && !bitted) { // bitted = no right/left
-		fprintf(stderr, "MERGING\n");  
+		fprintf(stderr, "MERGING\n");
+        size_t nbs, pbs, bbs;
 		switch(free_checker) {				
 			case 1:	// left
-				next_block->size += bmt_ptr->size;
-				fprintf(stderr, "case 1: size check: %zu\n",get_size(next_block));
+				// next_block->size += bmt_ptr->size; // SIZE WITH (0/1) BIT ? FREE BLOCK -> SIZE CHANGED, BIT FORGOTTEN
+                nbs = get_size(next_block);
+				fprintf(stderr, "case 1: size check: %zu\n", nbs);
                 free_list_head = next_block;
                 break;
             case 2: // right
-                bmt_ptr->size += prev_block->size;         
-				fprintf(stderr, "case 2: size check: %zu\n", get_size(bmt_ptr));
+                pbs = get_size(prev_block);
+                bbs = get_size(bmt_ptr);
+                bmt_ptr->size += pbs;                                                   
+				fprintf(stderr, "case 2: size check: %zu\n", bbs);
+                make_free(&bmt_ptr);
                 free_list_head = bmt_ptr;
                break; 
             case 3:
-                bmt_ptr->size += (prev_block->size + next_block->size); 
+                nbs = get_size(next_block);
+                pbs = get_size(prev_block);
+                bmt_ptr->size += (pbs + nbs); 
+                next_block->size += (bbs + pbs); 
                 free_list_head = bmt_ptr;
+                make_free(&bmt_ptr);
                 break;
             }
      } else {
@@ -275,7 +291,6 @@ void* myalloc(size_t size) {
 
 
 int main(/*int argc, char* argv[]*/) {
-
 	size_t size = 10;
 	char* test = myalloc(size); 	
 	if (test != NULL) {
@@ -311,17 +326,16 @@ int main(/*int argc, char* argv[]*/) {
 		printf("RAZMER: %zu\n", get_size(memtest));
 	}
 
-	char* test2 = myalloc(size2);  // he can reuse only if it is free 
+	char* test2 = myalloc(size2);  
 	if (test2 != NULL) {
 		block_mem_t* memtest = (block_mem_t*)test2 - 1;
         get_address(memtest);
 		printf("RAZMER: %zu\n", get_size(memtest));
 	}
 
+	myfree(test1);   
+	myfree(test2);
 
-	myfree(test1);  // OK 
-	myfree(test2);	// Double free...test1 and test2 use same block
-	// Free block size 64 - true
 
 	printf("THIRD STEP IS OK\n"); 
 	
@@ -348,20 +362,16 @@ int main(/*int argc, char* argv[]*/) {
         get_address(memtest);
 		printf("RAZMER: %zu\n", get_size(memtest));
 	}
+    //fflush(stdout);
 
-    if (is_allocated((block_mem_t*)0x403f000)){
-        fprintf(stderr, "64 BLOCK ALLOCATED!\n");
-    } else {
-        fprintf(stderr, "64 BLOCK IS FREE!\n");
-    }
+// TEST
+    block_mem_t *hdr = (block_mem_t*)test3 - 1;
+    fprintf(stderr, "test3 = %p, hdr = %p, sizeof(hdr) = %zu, hdr->size = %zu (0x%zx) bit0 = %zu\n", 
+        (void*)test3, (void*)hdr, sizeof(*hdr), (size_t)hdr->size, (size_t)hdr->size, (size_t)(hdr->size & 1));
 
-    if (is_allocated((block_mem_t*)test3 - 1)) {
-        fprintf(stderr, "FOR TEST3 BLOCK ALLOCATED!\n");
-    } else {
-        fprintf(stderr, "FOR TEST3 BLOCK IS FREE!\n");
-    } // IT WAS ALLOCATED HOW ITS FREE??
+    test3_checker = true;
 
-	myfree(test3); // DOUBLE FREE.... 64 BLOCK WAS FREE FOR TEST3, IT WAS ALLOCATED YES..SO... 
+	myfree(test3);  
 	myfree(test4); 
 	myfree(test5);
 
