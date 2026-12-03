@@ -36,7 +36,7 @@ typedef struct free_links {
 } free_links_t; 
 
 bool bitted = false;
-
+bool heapblock = false;
 block_mem_t* free_list_head = NULL; // LAST ADDED BLOCK 
 
 static uint8_t* heap_start = NULL;
@@ -74,9 +74,15 @@ static inline void make_allocated(block_mem_t** bmt) {
 	
 block_mem_t* free_block_finder(size_t required_size) { 
 	if (free_list_head == NULL) return NULL;
-	block_mem_t** curr = &free_list_head;			
+	block_mem_t** curr = &free_list_head;
 
-	while (*curr != NULL) {      
+    uint8_t* heap_end = sbrk(0);
+    block_mem_t* heap_block = NULL;
+
+	while (*curr != NULL) {
+        if ((uint8_t*)(*curr) + get_size(*curr) == heap_end) { 
+            heap_block = *curr;
+        }
 		if (get_size(*curr) >= required_size) {
 			block_mem_t* found = *curr;
 			np = get_links(found);
@@ -85,7 +91,13 @@ block_mem_t* free_block_finder(size_t required_size) {
 		np = get_links(*curr);
 		curr = &(np->next);
 	}
-	return NULL;
+
+    if (heap_block != NULL) {
+        heapblock = true;
+        return heap_block;
+    } else {
+        return NULL;
+    }    
 }
 
 void myfree(void* ptr) {  // only freeded blocks or blocks after splitting
@@ -116,24 +128,27 @@ void myfree(void* ptr) {  // only freeded blocks or blocks after splitting
 	block_mem_t* prev_block;
 
 	
-	if (np->next != NULL) {   
+	if (np->next != NULL) {    
 		if ((uint8_t*)bmt_ptr > heap_start) { // check left
-			next_block = (block_mem_t*) ((char*)bmt_ptr - get_size(np->next)); // ???? IT IS ALLOCATED, KEY PROB HERE 
-            get_address(next_block); // NEXT LEAD TO OLD NON-ACTUAL ADDRESS?
-			if (!is_allocated(next_block)) {
-				free_checker = 1;
-			}
+			next_block = (void*)(np->next);
+            get_address(next_block);
+            if ((uint8_t*)next_block + get_size(next_block) == (uint8_t*)bmt_ptr) {     // right left block
+                free_checker = 1;
+            }
 		}
-		
+	}
+
+    
+    if (np->prev != NULL) {
 		if (next_addr < program_break_p) { // check right
-			prev_block = (block_mem_t*) ((char*)bmt_ptr + get_size(bmt_ptr));
-				if (!is_allocated(prev_block)) {
-				if (free_checker == 1) {
-				free_checker = 3; 
-				} else {
-				free_checker = 2;
-				}
-			}
+            prev_block = (void*)(np->prev);
+            if ((uint8_t*)prev_block == (uint8_t*)bmt_ptr + get_size(bmt_ptr)) {     // right block
+                if (free_checker == 1) {
+                free_checker = 3;
+                } else {
+                free_checker = 2;
+                }                 
+            }
 		}
 	}
 
@@ -150,6 +165,7 @@ void myfree(void* ptr) {  // only freeded blocks or blocks after splitting
                 next_block->size = total; // or mask 
 				fprintf(stderr, "case 1: size check: %zu\n", get_size(next_block));
                 free_list_head = next_block;
+                make_free(&next_block);
                 break;
             case 2: // right
                 pbs = get_size(prev_block);
@@ -185,20 +201,10 @@ void* myalloc(size_t size) {
 	if (size == 0) return NULL;
 	size_t asize = max_size(ALIGN(size), sizeof(free_links_t));
 
-	//check Explicit Free List, exists - no sbrk, reuse free block (full or part), sbrk(increment) or mmap if no free blocks AND smaller size 
 	block_mem_t* free_block = free_block_finder(asize + sizeof(block_mem_t)); // ? + sizeof(block_mem_t)? BLOCK SIZE IS FULL ALIGNED 16  + PAYLOAD
 	if (free_block != NULL) {
-		fprintf(stderr, "REUSE BLOCK WITH %zu SIZE\n", get_size(free_block)); // ITS STILL IN FREE_HEAD_LIST EVEN IT IS NOT FREE, WHEN WE REUSE WE SHOULD UPDATE HEAD_LIST PROBABLY
-        //get_address(free_block);
-        make_allocated(&free_block); // ....? THE KEY? ALLOCATED BUT FREE MAKES IT DOUBLE FREE...
-
-        if (!is_allocated(free_block)) { 
-        fprintf(stderr, "NAXUI IDI\n");
-        exit(1);
-        } else {
-            fprintf(stderr, "WE REUSE ALLOCATED BLOCK WITH ADDRESS");
-            get_address(free_block);
-        }
+		fprintf(stderr, "REUSE BLOCK WITH %zu SIZE\n", get_size(free_block)); 
+        make_allocated(&free_block); // works!
 	}
 
 	block_mem_t* bitted_part = NULL;
@@ -252,24 +258,18 @@ void* myalloc(size_t size) {
 	} else {
         heap_end = sbrk(0);
 		size_t needed_total = asize + sizeof(block_mem_t); // min 16 for asize
-       
-            if ((uint8_t*)(free_block) + get_size(free_block) == heap_end) {
-                if (get_size(free_block) < needed_total) {
-                    size_t sbrk_size = needed_total - get_size(free_block); // negative value
-                    block_mem_t* ptr = sbrk(sbrk_size); 
-                    if (ptr == (void*)-1) {
-                            perror("sbrk allocate");
-                            return NULL;
-                    }
-                    fprintf(stderr, "sbrk(0) check after MALLOC + LAST_FREE_BLOCK: %p\n", sbrk(0));
-                    ptr->size = sbrk_size + sizeof(block_mem_t);
-                    make_allocated(&ptr);
-                    return (void*)(ptr + 1);
-                }
-            }
-        
-
-
+        if (heapblock) {
+        size_t sbrk_size = needed_total - get_size(free_block); // negative value
+        block_mem_t* ptr = sbrk(sbrk_size); 
+        if (ptr == (void*)-1) {
+            perror("sbrk allocate");
+            return NULL;
+        }
+                fprintf(stderr, "sbrk(0) check after MALLOC + LAST_FREE_BLOCK: %p\n", sbrk(0));
+                ptr->size = sbrk_size + sizeof(block_mem_t);
+                make_allocated(&ptr);
+                return (void*)(ptr + 1);
+        }
 
         np = get_links(free_block); 
         if (free_list_head == free_block) { 
@@ -280,7 +280,6 @@ void* myalloc(size_t size) {
             get_links(np2->prev)->next = np2->next;
         } 
 		size_t free_size = get_size(free_block);
-		//size_t needed_total = asize + sizeof(block_mem_t); // min 16 for asize
 
 		if (needed_total == free_size) { // REUSE ALGHORITHM
 			fprintf(stderr, "SAME SIZE REUSE\n"); 
@@ -354,7 +353,7 @@ int main(/*int argc, char* argv[]*/) {
 	}
 
 	myfree(test1);   
-	myfree(test2);
+	myfree(test2); // 0x00 became FREE
 
 
 	printf("THIRD STEP IS OK\n"); 
@@ -370,7 +369,7 @@ int main(/*int argc, char* argv[]*/) {
 	}   	
 
 
-	char* test4 = myalloc(size4); // one free block, 1 allocated, 32 and 32  
+	char* test4 = myalloc(size4); // one free block, 1 allocated, 32 and 32, there is free block before heap end, new call should unite memory  
 	if (test4 != NULL) {
 		block_mem_t* memtest = (block_mem_t*)test4 - 1;
 		printf("RAZMER test4: %zu\n", get_size(memtest)); // LAST CHECK BRK POINT - BLOCK START 48 SIZE NOT 32? TOO BIG
@@ -383,9 +382,9 @@ int main(/*int argc, char* argv[]*/) {
 		printf("RAZMER test5: %zu\n", get_size(memtest));
 	}
 
-	myfree(test5);  
-	myfree(test4); 
-	myfree(test3);
+	myfree(test5); // 0x20(bitted block) somehow his next, NO FREE BLOCKS IN THEL IS AT THIS MOMENT, FREE_LIST_HEAD SHOULD BE NULL, fhd logic missed, FIX  
+	myfree(test4); // mergin?
+	myfree(test3); // free before free
 
 	fprintf(stderr, "4th step is ok!!\n");
 
