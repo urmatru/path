@@ -1,5 +1,5 @@
 #include <unistd.h>
-#include <stdio.h>
+    #include <stdio.h>
 #include <stdlib.h>
 #include <fcntl.h>
 #include <errno.h>
@@ -16,35 +16,33 @@
 #include <stdint.h>
 
 
+#define PREV_MASK   ((size_t)0x1)
+#define NEXT_MASK   ((size_t)0x2)
+#define SIZE_MASK   (~(size_t)0x7)     // last 3 bits to 000
+
 #define ALIGNMENT 8
 #define ALIGN(size) (((size) + (ALIGNMENT - 1)) & ~(ALIGNMENT - 1)) 
 #define MIN_BLOCK_SIZE (sizeof(block_mem_t) + sizeof(free_links_t))
 
-
-				//prev and next only if block are free
    
-typedef struct block_mem {	// meta (32 bytes)	
-	size_t size; 		// 8 bytes 	(malloc(64) + 24)	bool is_free masked, PREV_INUSE optionally
-} __attribute__((aligned(16))) block_mem_t; // struct mem + allocated (sbrk() / mmap()), 
-/* sbrk - heap movement via proc_struct->brk (block splitting), < MMAP_TRESHOLD (128 KB), % 4096 AND % 8 for all malloc's  
-   mmap - indep mem region in random ram space, flags: MAP_ANONYMOUS (no open(), simple mem request), MAP_PRIVATE, >= MMAP_TRESHOLD
-*/
+typedef struct block_mem {	// meta 16 bytes
+	size_t size; 		// bool is_free masked (TO CHECK PREV BLOCK), PREV_INUSE(bitted) optionally, IS_MAPPED - for calloc,  
+    size_t prev_size;   // to check prev block masks, NEXT_INUSE 0 ONLY (NEXT block in free list?)         
+} __attribute__((aligned(16))) block_mem_t;  
 
 typedef struct free_links {
 	block_mem_t* next;
 	block_mem_t* prev;
 } free_links_t; 
 
-bool bitted = false;
-bool heapblock = false;
+bool bitted = false;    // BAD?
+bool heapblock = false; // BAD?
+
+
 block_mem_t* free_list_head = NULL; // LAST ADDED BLOCK 
 
 static uint8_t* heap_start = NULL;
 static uint8_t* heap_end = NULL;
-
-static inline free_links_t* get_links(block_mem_t* block) {
-	return (free_links_t*)(block + 1);
-}
 
 free_links_t* np;
 
@@ -53,11 +51,19 @@ void get_address(block_mem_t* block) {
 }
 
 size_t get_size(block_mem_t *block) {
-	return block->size & ~0x1ULL; // lowest bit clear with 11110 mask
+	return block->size & SIZE_MASK; 
 }
 
-int is_allocated(block_mem_t* block) {
-	return block->size & 1;	      // last bit read
+static inline int is_allocated(const block_mem_t* block) {  // right(prev)
+	return (block->size & PREV_MASK) != 0;	
+}
+
+static inline int is_next_allocated(const block_mme_t* block) { // left
+    return (block->size & NEXT_MASK) != 0;
+}
+
+static inline free_links_t* get_links(block_mem_t* block) {
+	return (free_links_t*)(block + 1);
 }
 
 static inline size_t max_size(size_t a, size_t b ) { 	// aligned size, sizeof(free_links_t)
@@ -72,6 +78,12 @@ static inline void make_allocated(block_mem_t** bmt) {
 	(*bmt)->size = (*bmt)->size | 1ULL;
 }
 	
+// new
+
+
+
+
+
 block_mem_t* free_block_finder(size_t required_size) { 
 	if (free_list_head == NULL) return NULL;
 	block_mem_t** curr = &free_list_head;
@@ -142,7 +154,7 @@ void myfree(void* ptr) {  // only freeded blocks or blocks after splitting
 	block_mem_t* next_block;
 	block_mem_t* prev_block;
 
-	
+	// CONTINUE WITH NEW LOGIC USING NEW BIT NEXT_INUSE, ITS ONLY FOR NEXT/PREV, DOESNT WORK FOR REGULAR BLOCKS WHICH ARE FREE BUT NOT LINKED IN NEXT/PREV
 	if (np->next != NULL) {    
 		if ((uint8_t*)bmt_ptr > heap_start) { // check left
 			next_block = (void*)(np->next);
@@ -166,6 +178,12 @@ void myfree(void* ptr) {  // only freeded blocks or blocks after splitting
             }
 		}
 	}
+    
+    
+
+
+
+
 
     if (free_checker && !bitted) { // bitted = no right/left
 		fprintf(stderr, "MERGING\n");
@@ -215,8 +233,9 @@ void* myalloc(size_t size) {
 
 	block_mem_t* free_block = free_block_finder(asize + sizeof(block_mem_t)); // ? + sizeof(block_mem_t)? BLOCK SIZE IS FULL ALIGNED 16  + PAYLOAD
 	if (free_block != NULL) {
-		fprintf(stderr, "REUSE BLOCK WITH %zu SIZE\n", get_size(free_block)); 
-        make_allocated(&free_block); // works!
+		fprintf(stderr, "REUSE BLOCK WITH %zu SIZE\n", get_size(free_block));
+        
+        make_allocated(&free_block); 
 	}
 
 	block_mem_t* bitted_part = NULL;
@@ -292,11 +311,15 @@ void* myalloc(size_t size) {
 			return (void*)(free_block + 1); 
 		} else if (needed_total <= free_size && (free_size - needed_total) >= MIN_BLOCK_SIZE) { //  needed_total for free_block  | remander for new block .... called MEMORY + block_size
 			fprintf(stderr, "bitting\n");
-			bitted = true;
+			// bitted = true;   BAD
 			size_t left_size = free_size - (asize + sizeof(block_mem_t)); 
 			bitted_part = (block_mem_t*)((char*)free_block + (asize + MIN_BLOCK_SIZE));  
 			bitted_part->size = left_size;
 			fprintf(stderr, "BITTED_PART->SIZE CHECK: %zu\n", get_size(bitted_part));
+            // inline static funс (PREV_INUSE BIT), 
+            
+
+
 			myfree(bitted_part);
 			free_block->size = asize + sizeof(block_mem_t);
 			return (void*)(free_block + 1);  
@@ -305,10 +328,51 @@ void* myalloc(size_t size) {
         }
 	}
 
-	printf("%zu < (%zu - %zu))\n", asize, get_size(free_block), MIN_BLOCK_SIZE);
-	fprintf(stderr, "FREE BLOCK SIZE: %zu\n", get_size(free_block)); 
-	return NULL; //probably
+	return NULL; 
 }
+
+
+void* calloc(size_t nbel, size_t size) {   // nbel - number of elements, size - sizeof(one nbel) 
+      // SIZE_MAX check for size_t type
+
+      if (nbel * size > SIZE_MAX) {
+            fprintf(stderr, "calloc: size overflow\n");
+            return NULL;
+      } else if (nbel > 0 && (size > (SIZE_MAX/nbel)))  {  SIZE_MAX/nbel - max size of one element, 
+            fprintf(stderr, "calloc: size > max size of one element\n"); 
+            return NULL;
+      }
+
+      size_t total = nbel * size;
+      void* ptr = myalloc(total);
+
+      // mem zeroing depends on type of call
+
+      bool mmap_call = false;
+
+      if (total >= 128 * 1024) {  
+            mmap_call = true;
+      }
+
+      if (mmap_call) {
+            return (void*)(ptr + 1);
+      } else {      // memset(prt, 0, size) 
+             
+      }
+
+
+
+
+
+
+
+
+
+
+}
+
+
+
 
 
 int main(/*int argc, char* argv[]*/) {
@@ -358,12 +422,12 @@ int main(/*int argc, char* argv[]*/) {
 	}
 
 	myfree(test1);   
-	myfree(test2); // 0x00 became FREE
+	myfree(test2); 
 
 
 	printf("THIRD STEP IS OK\n"); 
 	
-	size_t size3 = 14;	// 16 bytes - reuse old 64 bytes block 
+	size_t size3 = 14;	 
 	size_t size4 = 24;	
 	size_t size5 = 32;
 
@@ -374,32 +438,34 @@ int main(/*int argc, char* argv[]*/) {
 	}   	
 
 
-	char* test4 = myalloc(size4); // last free block was reused, it should be new sbrk call   
+	char* test4 = myalloc(size4);   
 	if (test4 != NULL) {
 		block_mem_t* memtest = (block_mem_t*)test4 - 1;
 		printf("RAZMER test4: %zu\n", get_size(memtest));
 	} 
 
-	char* test5 = myalloc(size5); // WHAT HAPPENED 
+	char* test5 = myalloc(size5); 
 	if (test5 != NULL) {
 		block_mem_t* memtest = (block_mem_t*)test5 - 1;
         get_address(memtest);
 		printf("RAZMER test5: %zu\n", get_size(memtest));
 	} 
 
-	myfree(test5); // 0x20(bitted block) somehow his next, NO FREE BLOCKS IN THEL IS AT THIS MOMENT, FREE_LIST_HEAD SHOULD BE NULL, fhd logic missed, FIX  
-	myfree(test4); // mergin?
-	myfree(test3); // free before free
+	myfree(test5);  
+	myfree(test4); 
+	myfree(test3); 
 
 	fprintf(stderr, "4th step is ok!!\n");
 
-    size_t a = 30;
-    size_t c = 60;
+    size_t a = 180000;
+    size_t c = 190290;
 
     char* test6 = myalloc(a);
     myfree(test6);
     char* test7 = myalloc(c);
     myfree(test7);
+    
+
 
 
 
