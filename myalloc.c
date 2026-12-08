@@ -1,5 +1,5 @@
 #include <unistd.h>
-    #include <stdio.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <fcntl.h>
 #include <errno.h>
@@ -16,30 +16,29 @@
 #include <stdint.h>
 
 
-#define PREV_MASK   ((size_t)0x1)
-#define NEXT_MASK   ((size_t)0x2)
+#define FREE_MASK   ((size_t)0x1)
 #define SIZE_MASK   (~(size_t)0x7)     // last 3 bits to 000
+#define FLAG_MAPPED ((size_t)0x2)          
 
 #define ALIGNMENT 8
 #define ALIGN(size) (((size) + (ALIGNMENT - 1)) & ~(ALIGNMENT - 1)) 
 #define MIN_BLOCK_SIZE (sizeof(block_mem_t) + sizeof(free_links_t))
 
+
    
 typedef struct block_mem {	// meta 16 bytes
-	size_t size; 		// bool is_free masked (TO CHECK PREV BLOCK), PREV_INUSE(bitted) optionally, IS_MAPPED - for calloc,  
-    size_t prev_size;   // to check prev block masks, NEXT_INUSE 0 ONLY (NEXT block in free list?)         
+	size_t size; 		// bool is_free masked 0x1, IS_MAPPED - for calloc 0x2,  
+    size_t next_size;   // bool is_free masked 0x1          
 } __attribute__((aligned(16))) block_mem_t;  
 
 typedef struct free_links {
-	block_mem_t* next;
+	block_mem_t* next;  // next leads to start
 	block_mem_t* prev;
 } free_links_t; 
 
-bool bitted = false;    // BAD?
-bool heapblock = false; // BAD?
+bool heapblock = false; // BAD
 
-
-block_mem_t* free_list_head = NULL; // LAST ADDED BLOCK 
+block_mem_t* free_list_head = NULL;  
 
 static uint8_t* heap_start = NULL;
 static uint8_t* heap_end = NULL;
@@ -54,12 +53,16 @@ size_t get_size(block_mem_t *block) {
 	return block->size & SIZE_MASK; 
 }
 
-static inline int is_allocated(const block_mem_t* block) {  // right(prev)
-	return (block->size & PREV_MASK) != 0;	
+size_t get_next_size(block_mem_t* block) {
+    return block->next_size & SIZE_MASK;
 }
 
-static inline int is_next_allocated(const block_mme_t* block) { // left
-    return (block->size & NEXT_MASK) != 0;
+static inline int is_allocated(const block_mem_t* block) {  
+	return (block->size & FREE_MASK) != 0;	
+}
+
+static inline int is_next_allocated(const block_mme_t* block) { 
+    return (block->next_size & FREE_MASK) != 0;
 }
 
 static inline free_links_t* get_links(block_mem_t* block) {
@@ -70,17 +73,33 @@ static inline size_t max_size(size_t a, size_t b ) { 	// aligned size, sizeof(fr
 	return (a > b) ? a : b;
 }
 
-static inline void make_free(block_mem_t** bmt) {
+static inline void make_free(block_mem_t** bmt) {       // CHANGE ALL block_mem_t** and all funcs calls
 	(*bmt)->size = (*bmt)->size & ~1ULL;
 }
 
 static inline void make_allocated(block_mem_t** bmt) {
 	(*bmt)->size = (*bmt)->size | 1ULL;
 }
-	
-// new
 
+static inline void make_next_free(block_mem_t** bmt) {
+	(*bmt)->prev_size = (*bmt)->size & ~1ULL;
+}
 
+static inline void make_next_allocated(block_mem_t** bmt) {
+	(*bmt)->prev_size = (*bmt)->size | 1ULL;
+}
+
+statinc inline int is_mapped(const block_mem_t* bmt) {  // for calloc
+    return (bmt->size & FLAG_MAPPED) != 0;
+}
+
+static inline void make_mapped(const block_mem_t* bmt) {
+    bmt->size |= FLAG_MAPPED;
+}
+
+static inline void make_unmapped(const block_mem_t* bmt) {
+    bmt->size &= ~FLAG_MAPPED;
+}
 
 
 
@@ -127,7 +146,7 @@ block_mem_t* free_block_finder(size_t required_size) {
     }    
 }
 
-void myfree(void* ptr) {  // only freeded blocks or blocks after splitting
+void myfree(void* ptr) {  
 	if (ptr == NULL) return;
     if (!is_allocated((block_mem_t*)ptr - 1)) {
             fprintf(stderr, "double free detected\n");
@@ -142,7 +161,7 @@ void myfree(void* ptr) {  // only freeded blocks or blocks after splitting
 	if (free_list_head != NULL) {
 		np = get_links(free_list_head);
 		np->prev = bmt_ptr;
-	}  
+	} // OK 
 
 	size_t block_size = get_size(bmt_ptr);
 	uint8_t* next_addr = (uint8_t*)bmt_ptr + block_size;
@@ -150,77 +169,66 @@ void myfree(void* ptr) {  // only freeded blocks or blocks after splitting
 	fprintf(stderr, "block address: %p, next_addr: %p, sbrk break point: %p\n\n", (void*)bmt_ptr, (void*)next_addr, (void*)program_break_p); 
 
 	int free_checker = 0; 		// 1 only left is free, 2 only right, 3 all 
-	np = get_links(bmt_ptr);
-	block_mem_t* next_block;
-	block_mem_t* prev_block;
 
-	// CONTINUE WITH NEW LOGIC USING NEW BIT NEXT_INUSE, ITS ONLY FOR NEXT/PREV, DOESNT WORK FOR REGULAR BLOCKS WHICH ARE FREE BUT NOT LINKED IN NEXT/PREV
-	if (np->next != NULL) {    
-		if ((uint8_t*)bmt_ptr > heap_start) { // check left
-			next_block = (void*)(np->next);
-            get_address(next_block);
-            if ((uint8_t*)next_block + get_size(next_block) == (uint8_t*)bmt_ptr) {     // right left block
-                free_checker = 1;
+    if (next_addr != program_break_p) { // right                     
+        if (!is_allocated((block_mem_t*)next_addr) {
+            free_checker = 1; 
+        }   
+    }
+    
+    if ((uint8_t*)bmt_ptr > heap_start) {
+        if (!is_next_allocated(bmt_ptr)) {
+            if (free_checker = 1) {
+                free_checker = 3; // left, right
+            } else {
+                free_checker = 2; // left
             }
-		}
-	}
+        }
+    }
 
-    
-    if (np->prev != NULL) {
-		if (next_addr < program_break_p) { // check right
-            prev_block = (void*)(np->prev);
-            if ((uint8_t*)prev_block == (uint8_t*)bmt_ptr + get_size(bmt_ptr)) {     // right block
-                if (free_checker == 1) {
-                free_checker = 3;
-                } else {
-                free_checker = 2;
-                }                 
-            }
-		}
-	}
-    
-    
-
-
-
-
-
-    if (free_checker && !bitted) { // bitted = no right/left
+    if (free_checker) {
 		fprintf(stderr, "MERGING\n");
-        size_t nbs = 0, pbs = 0, bbs = 0;
         size_t total = 0;
 
 		switch(free_checker) {				
 			case 1:	// left
-                nbs = get_size(next_block);
-                bbs = get_size(bmt_ptr);
-                total = nbs + bbs;   
-                next_block->size = total; 
+                block_mem_t* next_block = (uint8_t*)bmt_ptr - get_next_size(bmt_ptr);             
+                next_block->size += get_size(bmt_ptr);
 				fprintf(stderr, "case 1: size check: %zu\n", get_size(next_block));
+                (block_mem_t*)next_addr->next_size = get_size(next_block);
+                make_next_free((block_mem_t**)((uint8_t*)next_block + get_size(next_block))); 
+                make_free(&next_block);
                 free_list_head = next_block;
                 break;
             case 2: // right
-                pbs = get_size(prev_block);
-                bbs = get_size(bmt_ptr);
-                total = pbs + bbs;
-                bmt_ptr->size = total;
+                block_mem_t* prev_block = (uint8_t*)bmt_ptr + get_size(bmt_ptr);
+                bmt_ptr->size += get_size(prev_block);
 				fprintf(stderr, "case 2: size check: %zu\n", get_size(bmt_ptr));
-                make_free(&bmt_ptr);
+                if (next_addr != program_break_p) {
+                    (block_mem_t*)next_addr->next_size = get_size(bmt_ptr);
+                    make_next_free((block_mem_t**)((uint8_t*)bmt_ptr + get_size(bmt_ptr)));
+                }
+                make_free(&bmt_ptr); 
                 free_list_head = bmt_ptr;
                 break; 
             case 3:
-                pbs = get_size(prev_block);
-                bbs = get_size(bmt_ptr);
-                nbs = get_size(next_block);
-                total = nbs + bbs + pbs;
-                size_t test = get_size(next_block);
-                next_block->size = total;
+                block_mem_t* next_block = (uint8_t*)bmt_ptr - get_next_size(bmt_ptr);
+                next_block->size += (get_size(bmt_ptr) + get_size(next_block));
 				fprintf(stderr, "case 3: before merging: %zu, after size check: %zu, next block size: %zu , prev block size: %zu\n", test, bbs, nbs, pbs);
+                if (next_addr != program_break_p) {
+                    (block_mem_t*)next_addr->next_size = get_size(next_block); 
+                    make_next_free((block_mem_t**)((uint8_t*)next_block + get_size(next_block))); 
+                }
+                make_free(&next_block);
                 free_list_head = next_block;
                 break;
             }
      } else {
-            make_free(&bmt_ptr);
+            if (next_addr != program_break_p) {
+                (block_mem_t*)next_addr->next_size = get_size(bmt_ptr); 
+                make_next_free((block_mem_t**)((uint8_t*)bmt_ptr + get_size(bmt_ptr))); 
+            }
+            make_free(&bmt_ptr);  // for right 
      }
      
 }
@@ -284,6 +292,7 @@ void* myalloc(size_t size) {
 
 			addr->size = asize + sizeof(block_mem_t);
             make_allocated(&addr);
+            make_mapped(addr); // reset flag after free? probably, check all blocks in myfree with is_mapped? or always reset without checking
 			return (void*)(addr + 1); 
 		}
 	} else {
@@ -311,15 +320,10 @@ void* myalloc(size_t size) {
 			return (void*)(free_block + 1); 
 		} else if (needed_total <= free_size && (free_size - needed_total) >= MIN_BLOCK_SIZE) { //  needed_total for free_block  | remander for new block .... called MEMORY + block_size
 			fprintf(stderr, "bitting\n");
-			// bitted = true;   BAD
 			size_t left_size = free_size - (asize + sizeof(block_mem_t)); 
 			bitted_part = (block_mem_t*)((char*)free_block + (asize + MIN_BLOCK_SIZE));  
 			bitted_part->size = left_size;
 			fprintf(stderr, "BITTED_PART->SIZE CHECK: %zu\n", get_size(bitted_part));
-            // inline static funс (PREV_INUSE BIT), 
-            
-
-
 			myfree(bitted_part);
 			free_block->size = asize + sizeof(block_mem_t);
 			return (void*)(free_block + 1);  
@@ -333,12 +337,11 @@ void* myalloc(size_t size) {
 
 
 void* calloc(size_t nbel, size_t size) {   // nbel - number of elements, size - sizeof(one nbel) 
-      // SIZE_MAX check for size_t type
 
       if (nbel * size > SIZE_MAX) {
             fprintf(stderr, "calloc: size overflow\n");
             return NULL;
-      } else if (nbel > 0 && (size > (SIZE_MAX/nbel)))  {  SIZE_MAX/nbel - max size of one element, 
+      } else if (nbel > 0 && (size > (SIZE_MAX/nbel)))  {  
             fprintf(stderr, "calloc: size > max size of one element\n"); 
             return NULL;
       }
@@ -346,32 +349,13 @@ void* calloc(size_t nbel, size_t size) {   // nbel - number of elements, size - 
       size_t total = nbel * size;
       void* ptr = myalloc(total);
 
-      // mem zeroing depends on type of call
-
-      bool mmap_call = false;
-
-      if (total >= 128 * 1024) {  
-            mmap_call = true;
+      if (is_mapped((block_mem_t*)ptr) {
+            return ptr;
+      } else {      
+            memset(ptr, 0, size);
+            return ptr;
       }
-
-      if (mmap_call) {
-            return (void*)(ptr + 1);
-      } else {      // memset(prt, 0, size) 
-             
-      }
-
-
-
-
-
-
-
-
-
-
 }
-
-
 
 
 
