@@ -48,6 +48,10 @@ void get_address(block_mem_t* block) {
         fprintf(stderr, "ADDRESS: %p\n", (void*)block);
 }
 
+void get_void_address(void* ptr) {
+        fprintf(stderr, "ADDRESS: %p\n", ptr);
+}
+
 size_t get_size(block_mem_t *block) {
 	return block->size & SIZE_MASK; 
 }
@@ -109,6 +113,7 @@ block_mem_t* free_block_finder(size_t required_size) {
 	block_mem_t** curr = &free_list_head;
 
 	while (*curr != NULL) {
+        get_address(*curr);
 	    if (get_size(*curr) >= required_size) {
 			block_mem_t* found = *curr;
 			np = get_links(found);
@@ -124,6 +129,7 @@ block_mem_t* free_block_finder(size_t required_size) {
 		}
 		np = get_links(*curr);
 		curr = &(np->next);
+        sleep(3);
 	}
     
     return NULL;
@@ -131,8 +137,6 @@ block_mem_t* free_block_finder(size_t required_size) {
     // top chunk, call is_heap_block_free after this func  
 }
 void myfree(void* ptr) {
-    // БИТТЕД БЛок уже приходит с апдейтнутым указателем поэтому ломается логика дял фри чекингом, собственно фикс этой хуйни 
-    
 	if (ptr == NULL) return;
     if (!is_allocated((block_mem_t*)ptr - 1)) {
             fprintf(stderr, "double free detected\n");
@@ -147,8 +151,6 @@ void myfree(void* ptr) {
 
 	block_mem_t* bmt_ptr = (block_mem_t*)ptr - 1; 
 
-    block_mem_t* free_list_head_temp = free_list_head; // YES, FOR RELINK
-    
 	size_t block_size = get_size(bmt_ptr);
 	block_mem_t* next_addr = (block_mem_t*)((uint8_t*)bmt_ptr + block_size);
 	uint8_t* program_break_p = (uint8_t*)sbrk(0);
@@ -178,19 +180,21 @@ void myfree(void* ptr) {
         block_mem_t* prev_block = NULL;
 
 		switch(free_checker) {				
-			case 1:	// right      
+			case 1:	// right
                 prev_block = (block_mem_t*)((uint8_t*)bmt_ptr + get_size(bmt_ptr));
-                bmt_ptr->size += get_size(prev_block);
-				fprintf(stderr, "case 1: size check: %zu\n", get_size(bmt_ptr));
+                bmt_ptr->size += get_size(prev_block); 
                 if ((uint8_t*)next_addr != program_break_p) {
                     next_addr->next_size = get_size(bmt_ptr);
                     make_next_free((block_mem_t**)((uint8_t*)bmt_ptr + get_size(bmt_ptr)));
                 }
-                make_free(&bmt_ptr); 
-                np = get_links(bmt_ptr);
-                free_list_head = bmt_ptr;
                 if ((uint8_t*)prev_block == (uint8_t*)heap_block)
-                heap_block = bmt_ptr;    
+                heap_block = bmt_ptr;
+                
+
+
+
+
+
                 break; 
             case 2: // left
                 next_block = (block_mem_t*)((uint8_t*)bmt_ptr - get_next_size(bmt_ptr));
@@ -200,21 +204,29 @@ void myfree(void* ptr) {
                     next_addr->next_size = get_size(next_block);
                     make_next_free((block_mem_t**)((uint8_t*)next_block + get_size(next_block))); 
                 }    
-                make_free(&next_block);
-                np = get_links(next_block);
-                free_list_head = next_block;
                 break;
-            case 3:
+            case 3: // both
                 next_block = (block_mem_t*)((uint8_t*)bmt_ptr - get_next_size(bmt_ptr));
-                next_block->size += (get_size(bmt_ptr) + get_size(next_block));
+                next_block->size += (get_size(bmt_ptr) + get_size(next_addr));
 				fprintf(stderr, "case 3: size check: %zu\n", get_size(next_block));
-                if ((uint8_t*)next_addr != program_break_p) {
-                    next_addr->next_size = get_size(next_block); 
+                if ((uint8_t*)next_addr != program_break_p) {   // Noooo
+                    next_addr->next_size = get_size(next_block); // wrong address 
                     make_next_free((block_mem_t**)((uint8_t*)next_block + get_size(next_block))); 
                 }
-                make_free(&next_block);
+
+                //if right head, his next - new head. (right->next)->before cutting is NULL like it was in head
+
                 np = get_links(next_block);
+                free_links_t* np2 = get_links(next_addr);
+                np->prev = next_block->prev;
+                np2->prev = next_addr->prev;
+                next_block->next = free_list_head
+                next_block->prev = NULL
                 free_list_head = next_block;
+
+
+
+
                 break;
             }
      } else {
@@ -236,21 +248,19 @@ void myfree(void* ptr) {
 
 	// np = get_links(bmt_ptr);        // OLD np, change np inside cases
 
-    if (free_checker) { 
-        np->next = free_list_head_temp;                  
-        np->prev = NULL;
-    } else {
-        np = get_links(bmt_ptr);
-        np->next = free_list_head;
-        np->prev = NULL;
-        free_list_head = bmt_ptr;
-    }
+    // merging doesn't affect free_list
 
-	if (free_list_head_temp != NULL) {
-		np = get_links(free_list_head_temp);
-        np->prev = free_list_head; 
-	}  
-   
+    if (!free_checker) {
+        if (free_list_head != NULL) {
+            np = get_links(free_list_head);
+            np->prev = bmt_ptr; 
+        } 
+            np = get_links(bmt_ptr);
+            np->next = free_list_head;
+            np->prev = NULL;
+            free_list_head = bmt_ptr; 
+    } 
+
 }
 
 
@@ -344,14 +354,8 @@ void* myalloc(size_t size) {
 			bitted_part->size = left_size;
             bitted_part->next_size = asize + sizeof(block_mem_t);
 			fprintf(stderr, "BITTED_PART->SIZE CHECK: %zu\n", get_size(bitted_part));
-            make_next_allocated(&bitted_part);
-            if (!is_next_allocated(bitted_part)) {
-                fprintf(stderr, "NE ALLOCNUL\n");
-            } else if (is_next_allocated(bitted_part)) {
-                fprintf(stderr, "ALOCNUL\n");
-            }
-            
-			myfree(     (((char*)free_block + (asize + MIN_BLOCK_SIZE)) + MIN_BLOCK_SIZE)    ); // верно или нет проверить + какая то хуйня дальше
+            make_next_allocated(&bitted_part); // ok
+			myfree(bitted_part); 
 			free_block->size = asize + sizeof(block_mem_t);
 			return (void*)(free_block + 1);  
 		} else if (needed_total == MIN_BLOCK_SIZE || (free_size == MIN_BLOCK_SIZE)) { // min block size return 
@@ -450,7 +454,7 @@ int main(/*int argc, char* argv[]*/) {
 	}   	
 
 
-	char* test4 = myalloc(size4); // 96 size after merging, because last merging size didn't changed.   
+	char* test4 = myalloc(size4);    
 	if (test4 != NULL) {
 		block_mem_t* memtest = (block_mem_t*)test4 - 1;
 		printf("RAZMER test4: %zu\n", get_size(memtest));
