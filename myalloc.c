@@ -109,7 +109,37 @@ static inline int is_heap_block_allocated(void) {
     return is_allocated(heap_block);
 }
 
-// func mmap call 
+// func mmap call
+
+void* mmap_call_func(size_t asize) {
+    long raw_page_size = sysconf(_SC_PAGESIZE);
+    if (raw_page_size <= 0) {
+        perror("sysconf");
+        return NULL;
+    }	
+
+    size_t mem_page_size = (size_t)(raw_page_size);
+    size_t map_len = (((asize + sizeof(block_mem_t)) + (mem_page_size - 1)) / mem_page_size) * mem_page_size; // для округления, 1 or 4096 = one page, 4097 - two pages
+
+    block_mem_t *addr = mmap(
+        NULL, // OS prefer address
+        map_len,
+        PROT_READ | PROT_WRITE,
+        MAP_PRIVATE | MAP_ANONYMOUS,
+        -1, // for anon flag, no file dis
+        0 
+    );
+    
+    if (addr == MAP_FAILED) {
+        perror("mmap");
+        return NULL;
+    }
+   
+    addr->size = asize + sizeof(block_mem_t);
+    make_allocated(addr);
+    make_mapped(addr);
+    return (void*)(addr + 1); 
+}
 
 block_mem_t* free_block_finder(size_t required_size) {
 	if (free_list_head == NULL) return NULL;
@@ -286,33 +316,6 @@ void* myalloc(size_t size) {
 	block_mem_t* bitted_part = NULL;
     size_t needed_total = asize + sizeof(block_mem_t); // min 16 for asize
 
-			/*long raw_page_size = sysconf(_SC_PAGESIZE);
-			if (raw_page_size <= 0) {
-				perror("sysconf");
-				return NULL;
-			}	
-			size_t mem_page_size = (size_t)(raw_page_size);
-			size_t map_len = ((asize + (mem_page_size - 1)) / mem_page_size) * mem_page_size; // для округления, 1 or 4096 = one page, 4097 - two pages
-
-			block_mem_t *addr = mmap(
-				NULL, // OS prefer address
-				map_len,
-				PROT_READ | PROT_WRITE,
-				MAP_PRIVATE | MAP_ANONYMOUS,
-				-1, // for anon flag, no file dis
-				0 
-			);
-			
-			if (addr == MAP_FAILED) {
-				perror("mmap");
-				return NULL;
-			}
-
-			addr->size = asize + sizeof(block_mem_t);
-            make_allocated(addr); 
-            make_mapped(addr); 
-			return (void*)(addr + 1); */
-
 	if (free_block == NULL) {
         if (heap_block != NULL && (asize < 128 * 1024)) {
             if (!is_heap_block_allocated()) { 
@@ -358,7 +361,11 @@ void* myalloc(size_t size) {
             make_allocated(ptr);
             make_next_allocated(ptr);
 			return (void*)(ptr + 1);
-	    }
+	    } else {
+            void* addr = mmap_call_func(asize);
+            return addr;
+        }
+
 	 } else {
         heap_end = sbrk(0);
 		size_t free_size = get_size(free_block);
@@ -383,7 +390,10 @@ void* myalloc(size_t size) {
 			return (void*)(free_block + 1); 
 		} else if (needed_total == MIN_BLOCK_SIZE || (free_size == MIN_BLOCK_SIZE)) { // min block size return 
 			return (void*)(free_block + 1); 
-        } 
+        } else {
+            void* addr = mmap_call_func(asize);
+            return addr;
+        }
 	}
 
 	return NULL; 
@@ -438,8 +448,8 @@ void* myrealloc(void* ptr, size_t size) {
             block_mem_t* next_addr = (block_mem_t*)((uint8_t*)bmt_ptr + get_size(bmt_ptr));
             uint8_t* na_comp_temp = (uint8_t*)next_addr;
             uint8_t* program_break_p = (uint8_t*)sbrk(0);
-            if (na_comp_temp != program_break_p) {
-                if (is_allocated(next_addr)) { 
+            if (na_comp_temp != program_break_p) { // new sbrk +?
+                if (is_allocated(next_addr)) {
                     block_mem_t* free_block = free_block_finder(asize);      
                     if (free_block == NULL) {
                         void* new_ptr = myalloc(asize);
@@ -477,66 +487,34 @@ void* myrealloc(void* ptr, size_t size) {
                             myfree(bitted_part);
                         } 
                         return (void*)(bmt_ptr + 1);
+                    } else {
+                        // new mmap + memcpy
+                        void* addr = mmap_call_func(asize);
+                        memcpy(ptr, addr, 0);
+                        get_void_address(addr);
+                        return addr; 
                     }
                 } 
             }  else { // !is_mapped and next_addr == program_break_p
-                long raw_page_size = sysconf(_SC_PAGESIZE);
-                if (raw_page_size <= 0) {
-                    perror("sysconf");
+               size_t sbrk_size = (asize + sizeof(block_mem_t)) - get_size(bmt_ptr);   
+               void* sbptr = sbrk(sbrk_size); 
+
+               if (sbptr == (void*)-1) {
+                    perror("realloc sbrk");
                     return NULL;
-                }	
-
-                size_t mem_page_size = (size_t)(raw_page_size);
-                size_t map_len = ((asize + (mem_page_size - 1)) / mem_page_size) * mem_page_size; // для округления, 1 or 4096 = one page, 4097 - two pages
-
-                block_mem_t *addr = mmap(
-                    NULL, // OS prefer address
-                    map_len,
-                    PROT_READ | PROT_WRITE,
-                    MAP_PRIVATE | MAP_ANONYMOUS,
-                    -1, // for anon flag, no file dis
-                    0 
-                );
+               }
                 
-                if (addr == MAP_FAILED) {
-                    perror("mmap");
-                    return NULL;
-                }
-               
-                addr->size = asize + sizeof(block_mem_t);
-                make_mapped(addr); 
-                return (void*)(addr + 1); 
-            } // 441
-        }  else {
-                long raw_page_size = sysconf(_SC_PAGESIZE);
-                if (raw_page_size <= 0) {
-                    perror("sysconf");
-                    return NULL;
-                }	
-
-                size_t mem_page_size = (size_t)(raw_page_size);
-                size_t map_len = ((asize + (mem_page_size - 1)) / mem_page_size) * mem_page_size; // для округления, 1 or 4096 = one page, 4097 - two pages
-
-                block_mem_t *addr = mmap(
-                    NULL, // OS prefer address
-                    map_len,
-                    PROT_READ | PROT_WRITE,
-                    MAP_PRIVATE | MAP_ANONYMOUS,
-                    -1, // for anon flag, no file dis
-                    0 
-                );
-                
-                if (addr == MAP_FAILED) {
-                    perror("mmap");
-                    return NULL;
-                }
-               
-                addr->size = asize + sizeof(block_mem_t);
-                make_mapped(addr); 
-                return (void*)(addr + 1); 
+               block_mem_t* bmt_ptr = (block_mem_t*)ptr - 1;
+               bmt_ptr->size += sbrk_size;
+               return ptr;
+            } 
+        }  else { // mapped
+           void* addr = mmap_call_func(asize);
+           return addr; 
         } 
     }  
-
+    
+    fprintf(stderr, "TESTTTTT\n");
     return NULL; 
 
 }
@@ -593,7 +571,6 @@ int main(/*int argc, char* argv[]*/) {
     
 	myfree(test1);   
 	myfree(test2); 
-
     
 	printf("THIRD STEP IS OK\n"); 
 	
@@ -602,10 +579,10 @@ int main(/*int argc, char* argv[]*/) {
 	size_t size5 = 32;
 
 	char* test3 = myalloc(size3); // 64b block was find, bitted to 32
-    myrealloc(test3, 904); // same size in print SIZE CHANGE !!!
+    test3 = myrealloc(test3, 904);  
 	if (test3 != NULL) {
 		block_mem_t* memtest = (block_mem_t*)test3 - 1; // reuse - true
-		printf("RAZMER test3: %zu\n", get_size(memtest)); 
+		fprintf(stderr, "RAZMER test3: %zu\n", get_size(memtest)); 
         get_address(memtest);
 	} // bitted = free_list_head  	
 
@@ -623,14 +600,47 @@ int main(/*int argc, char* argv[]*/) {
 		printf("RAZMER test5: %zu\n", get_size(memtest));
 	} 
 
-	myfree(test5);
-    myrealloc(test5, 338); // ?? free check? !!!
+	//myfree(test5);
+
+    fprintf(stderr, "---\n");
+    get_void_address(test5); 
+    test5 = myrealloc(test5, 338); 
+    get_void_address(test5);
+
+
 	myfree(test4); 
 	myfree(test3);  
 
-	fprintf(stderr, "4th step is ok!!\n");
+	fprintf(stderr, "4th step is ok!!\n"); // sbrk / last block difference 360 bytes!
 
+    size_t size6 = 231231; 
+    size_t size7 = 15;
+    size_t size8 = 2323;
+    size_t size9 = 101;
+    size_t size10 = 33333;
+    size_t size11 = 215;
+    size_t size12 = 44404;
 
+    char* test6 = myalloc(size6);
+    char* test7 = myalloc(size7); // 40 size reuse free_block  ox20 to 0x48
+    char* test8 = myalloc(size8);
+    char* test9 = myalloc(size9);
+    char* test10 = myalloc(size10);
+    char* test11 = myalloc(size11);
+    char* test12 = myalloc(size12);
+
+    myfree(test10); // mmap
+    myfree(test7); // sbrk
+    myfree(test12); // mmap
+
+    char* test13 = myalloc(32133); */
+   /* char* test13_tmp = myrealloc(test13, 230);
+     if (test13_tmp != NULL) {
+            test13 = test13_tmp;
+    } */
+
+    fprintf(stderr, "5th step is ok!!\n");
+/*
     size_t a = 180000;
     size_t c = 190290; 
 
@@ -638,7 +648,7 @@ int main(/*int argc, char* argv[]*/) {
     myfree(test6);
     fprintf(stderr, "OK\n");
     char* test7 = myalloc(c);
-    myfree(test7); 
+    myfree(test7); */ 
 
 }
 
