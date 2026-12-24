@@ -311,7 +311,7 @@ void* myalloc(size_t size) {
 	if (free_block != NULL) {
 		fprintf(stderr, "REUSE BLOCK WITH %zu SIZE\n", get_size(free_block));
         make_allocated(free_block); 
-	}  
+	} 
 
 	block_mem_t* bitted_part = NULL;
     size_t needed_total = asize + sizeof(block_mem_t); // min 16 for asize
@@ -374,26 +374,28 @@ void* myalloc(size_t size) {
 			fprintf(stderr, "SAME SIZE REUSE\n"); 
             fprintf(stderr, "free_size: %zu, needed_total: %zu\n", free_size, needed_total);
 			return (void*)(free_block + 1); 
-		} else if (needed_total <= free_size && (free_size - needed_total) >= MIN_BLOCK_SIZE) { //  needed_total for free_block  | remander for new block .... called MEMORY + block_size
-			fprintf(stderr, "bitting\n");
-			size_t left_size = free_size - (asize + sizeof(block_mem_t));
-			bitted_part = (block_mem_t*)((char*)free_block + (asize + MIN_BLOCK_SIZE));
-			(bitted_part-1)->size = left_size;
-            (bitted_part-1)->next_size = asize + sizeof(block_mem_t);
-			fprintf(stderr, "BITTED_PART->SIZE CHECK: %zu\n", get_size(bitted_part - 1));
-            make_next_allocated(bitted_part - 1); 
-            make_allocated(bitted_part - 1);
-			myfree(bitted_part);
-			free_block->size = (asize + sizeof(block_mem_t)) | (free_block->size & ~SIZE_MASK);
-            fprintf(stderr, "free block change in bitting\n");
-            get_size(free_block); 
-			return (void*)(free_block + 1); 
 		} else if (needed_total == MIN_BLOCK_SIZE || (free_size == MIN_BLOCK_SIZE)) { // min block size return 
 			return (void*)(free_block + 1); 
-        } else {
+        } else if (free_size - needed_total >= MIN_BLOCK_SIZE) {  
+			    fprintf(stderr, "bitting\n");
+                size_t left_size = free_size - (asize + sizeof(block_mem_t));
+                bitted_part = (block_mem_t*)((char*)free_block + (asize + MIN_BLOCK_SIZE));
+                (bitted_part-1)->size = left_size;
+                (bitted_part-1)->next_size = asize + sizeof(block_mem_t);
+                fprintf(stderr, "BITTED_PART->SIZE CHECK: %zu\n", get_size(bitted_part - 1));
+                make_next_allocated(bitted_part - 1); 
+                make_allocated(bitted_part - 1);
+                myfree(bitted_part);
+                free_block->size = (asize + sizeof(block_mem_t)) | (free_block->size & ~SIZE_MASK); // or get_size()
+                fprintf(stderr, "TESTIQ1\n");
+                return (void*)(free_block + 1); 
+         } else if (free_size - needed_total < MIN_BLOCK_SIZE) {  
+                fprintf(stderr, "TESTIQ\n");
+                return (void*)(free_block + 1); 
+         } else {
             void* addr = mmap_call_func(asize);
             return addr;
-        }
+         }
 	}
 
 	return NULL; 
@@ -448,13 +450,13 @@ void* myrealloc(void* ptr, size_t size) {
             block_mem_t* next_addr = (block_mem_t*)((uint8_t*)bmt_ptr + get_size(bmt_ptr));
             uint8_t* na_comp_temp = (uint8_t*)next_addr;
             uint8_t* program_break_p = (uint8_t*)sbrk(0);
-            if (na_comp_temp != program_break_p) { // new sbrk +?
+            if (na_comp_temp != program_break_p) { 
                 if (is_allocated(next_addr)) {
                     block_mem_t* free_block = free_block_finder(asize);      
-                    if (free_block == NULL) {
-                        void* new_ptr = myalloc(asize);
-                        memcpy(ptr, new_ptr, asize);
-                        myfree(ptr);
+                    if (free_block == NULL) {                                   // what if only one block in heap , but size < asize
+                        void* new_ptr = myalloc(asize);             // what myalloc doing there, ANSWER TO ALL OF THIS: HEAP BLOCK LOGIC IS THERE
+                        memcpy(ptr, new_ptr, asize);                // лишнее для хип блока? PREV_BLOCK FREE BIT TO ZERO WHEN WE USE HEAP BLOCK IN MYALLOC, IF ZERO NO MEMCPY!
+                        myfree(ptr);                                // but...         
                         return new_ptr;
                     } else {
                         free_block->size = asize | get_size(free_block);
@@ -491,11 +493,13 @@ void* myrealloc(void* ptr, size_t size) {
                         // new mmap + memcpy
                         void* addr = mmap_call_func(asize);
                         memcpy(ptr, addr, 0);
-                        get_void_address(addr);
+                        fprintf(stderr, "TESTIQUE\n");
+                        myfree(ptr);
                         return addr; 
                     }
                 } 
-            }  else { // !is_mapped and next_addr == program_break_p
+            }  else { // !is_mapped and next_addr == program_break_p                    // WHERE IS IF FOR MIN RAW PAGE SIZE 4096 ????
+                fprintf(stderr, "FOR TEST4\n");
                size_t sbrk_size = (asize + sizeof(block_mem_t)) - get_size(bmt_ptr);   
                void* sbptr = sbrk(sbrk_size); 
 
@@ -509,6 +513,7 @@ void* myrealloc(void* ptr, size_t size) {
                return ptr;
             } 
         }  else { // mapped
+            fprintf(stderr, "TESTIQUE2\n");
            void* addr = mmap_call_func(asize);
            return addr; 
         } 
@@ -578,8 +583,8 @@ int main(/*int argc, char* argv[]*/) {
 	size_t size4 = 24;	
 	size_t size5 = 32;
 
-	char* test3 = myalloc(size3); // 64b block was find, bitted to 32
-    test3 = myrealloc(test3, 904);  
+	char* test3 = myalloc(size3); // first reuse 64 block 
+    test3 = myrealloc(test3, 904); //   
 	if (test3 != NULL) {
 		block_mem_t* memtest = (block_mem_t*)test3 - 1; // reuse - true
 		fprintf(stderr, "RAZMER test3: %zu\n", get_size(memtest)); 
@@ -587,20 +592,26 @@ int main(/*int argc, char* argv[]*/) {
 	} // bitted = free_list_head  	
 
 
+    // 0x0 to 0x40 64 byte free block atp
 
-	char* test4 = myalloc(size4);    
+    fprintf(stderr, "-------TEST4------\n");
+	char* test4 = myalloc(size4);  //   
 	if (test4 != NULL) {
 		block_mem_t* memtest = (block_mem_t*)test4 - 1;
 		printf("RAZMER test4: %zu\n", get_size(memtest));
-	} // ok + 8 bytes with heap block, NO FREE BLOCKS, NO FREE_BLOCKS = CLEAR SBRK OR HEAP BLOCK + SBRK, if heap_block == free_list_head { free_list_head = heap_block->next ? 
+    } // 64 block reuse, size = 64
 
 	char* test5 = myalloc(size5); 
 	if (test5 != NULL) {
 		block_mem_t* memtest = (block_mem_t*)test5 - 1;
+        get_void_address(memtest); 
 		printf("RAZMER test5: %zu\n", get_size(memtest));
-	} 
+	} // ok, + 40, from 0x40 to 0x70
 
 	//myfree(test5);
+
+    // 
+
 
     fprintf(stderr, "---\n");
     get_void_address(test5); 
@@ -608,8 +619,10 @@ int main(/*int argc, char* argv[]*/) {
     get_void_address(test5);
 
 
-	myfree(test4); 
-	myfree(test3);  
+	myfree(test4); // free 0x40
+	myfree(test3); // free mmap (after realloc),         
+
+    // result: 0x20 to 0x40 FREE BLOCK IN FREE LIST, 0x0 to 0x20? 
 
 	fprintf(stderr, "4th step is ok!!\n"); // sbrk / last block difference 360 bytes!
 
@@ -633,8 +646,8 @@ int main(/*int argc, char* argv[]*/) {
     myfree(test7); // sbrk
     myfree(test12); // mmap
 
-    char* test13 = myalloc(32133); */
-   /* char* test13_tmp = myrealloc(test13, 230);
+    char* test13 = myalloc(32133); /*
+    char* test13_tmp = myrealloc(test13, 230);
      if (test13_tmp != NULL) {
             test13 = test13_tmp;
     } */
