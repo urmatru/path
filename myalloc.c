@@ -141,12 +141,12 @@ void* mmap_call_func(size_t asize) {
     return (void*)(addr + 1); 
 }
 
-block_mem_t* free_block_finder(size_t required_size) {
+block_mem_t* free_block_finder(size_t required_size) {        
 	if (free_list_head == NULL) return NULL;
 	block_mem_t** curr = &free_list_head;
 
 	while (*curr != NULL) {
-        //get_address(*curr);
+        get_address(*curr);
 	    if (get_size(*curr) >= required_size) {
 			block_mem_t* found = *curr;
 			np = get_links(found);
@@ -154,9 +154,11 @@ block_mem_t* free_block_finder(size_t required_size) {
                 free_list_head = NULL;
             } else {
                free_links_t* npn = get_links(np->next);
-               free_links_t* ppn = get_links(np->prev);
                npn->prev = np->prev;
-               ppn->next = np->next;
+               if (np->prev != NULL) {
+                    free_links_t* ppn = get_links(np->prev);
+                    ppn->next = np->next;
+               }
             }
 			return found;	
 		}
@@ -166,6 +168,8 @@ block_mem_t* free_block_finder(size_t required_size) {
     
     return NULL;
 }
+
+
 void myfree(void* ptr) {
 	if (ptr == NULL) return;
     if (!is_allocated((block_mem_t*)ptr - 1)) {
@@ -437,88 +441,102 @@ void* myrealloc(void* ptr, size_t size) {
           if (!is_mapped(bmt_ptr)) {
             bmt_ptr->size = get_size(bmt_ptr) | asize;
           } else { 
-            mremap(ptr, get_size(bmt_ptr) + sizeof(block_mem_t), asize, 0);
+            mremap(ptr, get_size(bmt_ptr), asize, 0);
             bmt_ptr->size = get_size(bmt_ptr) | asize;
           } 
-          return (void*)(bmt_ptr + 1);
+          return ptr;
      }
 
 
     // increase    
       if (asize > get_size(bmt_ptr)) {
-        if (!is_mapped(bmt_ptr)) {
-            block_mem_t* next_addr = (block_mem_t*)((uint8_t*)bmt_ptr + get_size(bmt_ptr));
-            uint8_t* na_comp_temp = (uint8_t*)next_addr;
-            uint8_t* program_break_p = (uint8_t*)sbrk(0);
-            if (na_comp_temp != program_break_p) { 
-                if (is_allocated(next_addr)) {
-                    block_mem_t* free_block = free_block_finder(asize);      
-                    if (free_block == NULL) {                                   // what if only one block in heap , but size < asize
-                        void* new_ptr = myalloc(asize);             // what myalloc doing there, ANSWER TO ALL OF THIS: HEAP BLOCK LOGIC IS THERE
-                        memcpy(ptr, new_ptr, asize);                // лишнее для хип блока? PREV_BLOCK FREE BIT TO ZERO WHEN WE USE HEAP BLOCK IN MYALLOC, IF ZERO NO MEMCPY!
-                        myfree(ptr);                                // but...         
-                        return new_ptr;
-                    } else {
-                        free_block->size = asize | get_size(free_block);
-                        return (void*)(free_block + 1);
-                    }
-                } else { // !is_allocated
-                    // + UPDATE FREE_LIST, LAST BLOCK BITTING
+        if (asize >= 128 * 1024) {
+           if (!is_mapped(bmt_ptr)){ 
+                void* addr = mmap_call_func(asize);
+                memcpy(ptr, addr, 0);
+                return addr;
+           } else {
+                mremap(ptr, get_size(bmt_ptr), asize, 0);
+                bmt_ptr->size = get_size(bmt_ptr) | asize;
+                return ptr;
+           }
+        } else {        // if asize < 
+               if (!is_mapped(bmt_ptr)) { 
 
-                    size_t total = get_size(next_addr) + get_size(bmt_ptr);
-                   
-                    np = get_links(next_addr); // total > or =
+                    block_mem_t* next_addr = (block_mem_t*)((uint8_t*)bmt_ptr + get_size(bmt_ptr));
+                    uint8_t* na_comp_temp = (uint8_t*)next_addr;
+                    uint8_t* program_break_p = (uint8_t*)sbrk(0);
+                    if (na_comp_temp != program_break_p) { 
 
-                    if (total > asize || total == asize) { // unition try
-                        if (next_addr == free_list_head) {
-                            if (np->next != NULL) {
-                                np2 = get_links(np->next);
-                                np2->prev = NULL;
-                                free_list_head = np->next;
-                            } 
-                        } else {
-                            if (np->next != NULL) {
-                                np2 = get_links(np->next);
-                                np2->prev = np->prev;
-                                free_links_t* np3 = get_links(np->prev);
-                                np3->next = np->next;
+                        if (is_allocated(next_addr)) {          // if asize >= 128 * 1024 фри блок искать не нужно
+                            block_mem_t* free_block = free_block_finder(asize);      
+                            if (free_block == NULL) {                                   // what if only one block in heap , but size < asize
+                                void* new_ptr = myalloc(asize);             // heap logic
+                                memcpy(ptr, new_ptr, asize);                // лишнее для хип блока? 
+                                myfree(ptr);                                
+                                return new_ptr;
+                            } else {
+                                free_block->size = asize | get_size(free_block);
+                                return (void*)(free_block + 1);
                             }
-                        }
-                        if (total > asize) { 
-                            block_mem_t* bitted_part = (block_mem_t*)((uint8_t*)bmt_ptr + get_size(bmt_ptr));
-                            myfree(bitted_part);
-                        } 
-                        return (void*)(bmt_ptr + 1);
-                    } else {
-                        // new mmap + memcpy
-                        void* addr = mmap_call_func(asize);
-                        memcpy(ptr, addr, 0);
-                        fprintf(stderr, "TESTIQUE\n");
-                        myfree(ptr);
-                        return addr; 
-                    }
-                } 
-            }  else { // !is_mapped and next_addr == program_break_p                    // WHERE IS IF FOR MIN RAW PAGE SIZE 4096 ????
-                fprintf(stderr, "FOR TEST4\n");
-               size_t sbrk_size = (asize + sizeof(block_mem_t)) - get_size(bmt_ptr);   
-               void* sbptr = sbrk(sbrk_size); 
+                        } else { // !is_allocated
+                            // + UPDATE FREE_LIST, LAST BLOCK BITTING
 
-               if (sbptr == (void*)-1) {
-                    perror("realloc sbrk");
-                    return NULL;
-               }
-                
-               block_mem_t* bmt_ptr = (block_mem_t*)ptr - 1;
-               bmt_ptr->size += sbrk_size;
-               return ptr;
-            } 
-        }  else { // mapped
-            fprintf(stderr, "TESTIQUE2\n");
-           void* addr = mmap_call_func(asize);
-           return addr; 
-        } 
-    }  
-    
+                            size_t total = get_size(next_addr) + get_size(bmt_ptr);
+                           
+                            np = get_links(next_addr); // total > or =
+
+                            if (total > asize + sizeof(block_mem_t) || total == asize + sizeof(block_mem_t)) { // unition try
+                                if (next_addr == free_list_head) {
+                                    if (np->next != NULL) {
+                                        np2 = get_links(np->next);
+                                        np2->prev = NULL;
+                                        free_list_head = np->next;
+                                    } 
+                                } else {
+                                    if (np->next != NULL) {
+                                        np2 = get_links(np->next);
+                                        np2->prev = np->prev;
+                                        free_links_t* np3 = get_links(np->prev);
+                                        np3->next = np->next;
+                                    }
+                                }
+                                if (total > asize + sizeof(block_mem_t)) { 
+                                    block_mem_t* bitted_part = (block_mem_t*)((uint8_t*)bmt_ptr + get_size(bmt_ptr));
+                                    myfree(bitted_part);
+                                } 
+                                return (void*)(bmt_ptr + 1);
+                            } else {    // if total <.... ONLY IF !IS_ALLOCATED?
+                                // new mmap + memcpy                    // depends on asize value? sbrk or mmap?
+                                void* addr = mmap_call_func(asize);
+                                memcpy(ptr, addr, 0);
+                                myfree(ptr); // not to mmap
+                                return addr; 
+                            }
+                        } 
+               }  else { // !is_mapped and next_addr == program_break_p     
+                        size_t sbrk_size = (asize + sizeof(block_mem_t)) - get_size(bmt_ptr);   
+                        void* sbptr = sbrk(sbrk_size); 
+
+                        if (sbptr == (void*)-1) {
+                             perror("realloc sbrk");
+                             return NULL;
+                        }
+                        
+                        block_mem_t* bmt_ptr = (block_mem_t*)ptr - 1;
+                        bmt_ptr->size += sbrk_size;
+                        return ptr;
+                  }  
+            }  else { // mapped, sbrk + memcpy, MALLOC BETTER
+                        
+                        block_mem_t* new_ptr = myalloc(asize);
+                        memcpy(ptr, new_ptr, 0);
+                        return (void*)(new_ptr - 1);
+            }
+        }
+     }  
+  
+
     fprintf(stderr, "TESTTTTT\n");
     return NULL; 
 
@@ -635,33 +653,55 @@ int main(/*int argc, char* argv[]*/) {
     size_t size12 = 44404;
 
     char* test6 = myalloc(size6);
-    char* test7 = myalloc(size7); // 40 size reuse free_block  ox20 to 0x48
+    char* test7 = myalloc(size7); 
     char* test8 = myalloc(size8);
     char* test9 = myalloc(size9);
     char* test10 = myalloc(size10);
     char* test11 = myalloc(size11);
     char* test12 = myalloc(size12);
+    get_void_address(test12); 
 
-    myfree(test10); // mmap
-    myfree(test7); // sbrk
-    myfree(test12); // mmap
+    myfree(test10); 
+    myfree(test7); 
+    myfree(test12);         // free_list - 3 blocks, 33333/32/44404
 
-    char* test13 = myalloc(32133); /*
+   
+
+    get_void_address(free_list_head); //  OK, test12 - head. 
+    get_void_address(   (get_links(free_list_head)->next) );
+
+    get_void_address(   (get_links(get_links(free_list_head)->next)->next) );
+    get_void_address(   (get_links(get_links(get_links(free_list_head)->next)->next)->next) );
+
+    // OK
+
+    //fprintf(stderr, "FINAL FREE BLOCK FINDER CHECK WHILE:\n");
+    
+
+
+    char* test13 = myalloc(32133); // free_block should find 33333 block, bitting
+
+
+
+
     char* test13_tmp = myrealloc(test13, 230);
      if (test13_tmp != NULL) {
             test13 = test13_tmp;
-    } */
+    } 
+
 
     fprintf(stderr, "5th step is ok!!\n");
-/*
-    size_t a = 180000;
+
+/*    size_t a = 180000;
     size_t c = 190290; 
 
     char* test6 = myalloc(a);
     myfree(test6);
     fprintf(stderr, "OK\n");
     char* test7 = myalloc(c);
-    myfree(test7); */ 
+    myfree(test7);  */
+
+    
 
 }
 
