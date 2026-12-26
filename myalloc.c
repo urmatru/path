@@ -54,7 +54,7 @@ void get_void_address(void* ptr) {
 }
 
 size_t get_size(block_mem_t *block) {
-	return block->size & SIZE_MASK; 
+	return block->size & SIZE_MASK;             // ignores mask
 }
 
 size_t get_next_size(block_mem_t* block) {
@@ -437,12 +437,13 @@ void* myrealloc(void* ptr, size_t size) {
      if (asize == get_size(bmt_ptr)) { return NULL; }
         
      // decrease   
-     if (asize < get_size(bmt_ptr)) { 
+     if (asize < get_size(bmt_ptr)) {
           if (!is_mapped(bmt_ptr)) {
-            bmt_ptr->size = get_size(bmt_ptr) | asize;
+           // bmt_ptr->size = get_size(bmt_ptr) | asize + sizeof(block_mem_t);       25016, bit to 0
+            bmt_ptr->size = asize + sizeof(block_mem_t) | (bmt_ptr->size & ~SIZE_MASK); // 25017, saves bit     
           } else { 
-            mremap(ptr, get_size(bmt_ptr), asize, 0);
-            bmt_ptr->size = get_size(bmt_ptr) | asize;
+            mremap(ptr, get_size(bmt_ptr), asize + sizeof(block_mem_t), 0);
+            bmt_ptr->size = asize + sizeof(block_mem_t) | (bmt_ptr->size & ~SIZE_MASK);     
           } 
           return ptr;
      }
@@ -456,18 +457,17 @@ void* myrealloc(void* ptr, size_t size) {
                 memcpy(ptr, addr, 0);
                 return addr;
            } else {
-                mremap(ptr, get_size(bmt_ptr), asize, 0);
-                bmt_ptr->size = get_size(bmt_ptr) | asize;
+                mremap(ptr, get_size(bmt_ptr), asize + sizeof(block_mem_t), 0);
+                bmt_ptr->size = asize + sizeof(block_mem_t) | (bmt_ptr->size & ~SIZE_MASK);
                 return ptr;
            }
         } else {        // if asize < 
-               if (!is_mapped(bmt_ptr)) { 
+               if (!is_mapped(bmt_ptr)) {
 
                     block_mem_t* next_addr = (block_mem_t*)((uint8_t*)bmt_ptr + get_size(bmt_ptr));
                     uint8_t* na_comp_temp = (uint8_t*)next_addr;
                     uint8_t* program_break_p = (uint8_t*)sbrk(0);
                     if (na_comp_temp != program_break_p) { 
-
                         if (is_allocated(next_addr)) {          // if asize >= 128 * 1024 фри блок искать не нужно
                             block_mem_t* free_block = free_block_finder(asize);      
                             if (free_block == NULL) {                                   // what if only one block in heap , but size < asize
@@ -476,7 +476,7 @@ void* myrealloc(void* ptr, size_t size) {
                                 myfree(ptr);                                
                                 return new_ptr;
                             } else {
-                                free_block->size = asize | get_size(free_block);
+                                free_block->size = asize + sizeof(block_mem_t) | (free_block->size & ~SIZE_MASK);
                                 return (void*)(free_block + 1);
                             }
                         } else { // !is_allocated
@@ -501,10 +501,18 @@ void* myrealloc(void* ptr, size_t size) {
                                         np3->next = np->next;
                                     }
                                 }
+
+                                size_t diff = 0; 
+
                                 if (total > asize + sizeof(block_mem_t)) { 
                                     block_mem_t* bitted_part = (block_mem_t*)((uint8_t*)bmt_ptr + get_size(bmt_ptr));
                                     myfree(bitted_part);
-                                } 
+                                    diff = (uint8_t*)bitted_part - (uint8_t*)next_addr; // isn't that next addr should auto convert to uint8_t*, repeat rules
+                                } else {
+                                    diff = total;
+                                }
+
+                                bmt_ptr->size = asize + sizeof(block_mem_t) + diff | (bmt_ptr->size & ~SIZE_MASK);
                                 return (void*)(bmt_ptr + 1);
                             } else {    // if total <.... ONLY IF !IS_ALLOCATED?
                                 // new mmap + memcpy                    // depends on asize value? sbrk or mmap?
@@ -680,14 +688,27 @@ int main(/*int argc, char* argv[]*/) {
 
 
     char* test13 = myalloc(32133); // free_block should find 33333 block, bitting
+    fprintf(stderr, "test13 test\n");
 
 
-
-
-    char* test13_tmp = myrealloc(test13, 230);
+    char* test13_tmp = myrealloc(test13, 25000); // increase - double
      if (test13_tmp != NULL) {
             test13 = test13_tmp;
-    } 
+    }
+
+    myfree(test13); 
+    test6 = myrealloc(test6, 3336);
+    fprintf(stderr, "----\n");
+   
+    
+
+    test6 = myrealloc(test6, 330340);
+    fprintf(stderr, "test 8 allocated?:%d", is_allocated((block_mem_t*)test8 - 1));
+    test8 = myrealloc(test8, 32);
+    test9 = myrealloc(test9, 11111);
+
+
+
 
 
     fprintf(stderr, "5th step is ok!!\n");
@@ -698,7 +719,7 @@ int main(/*int argc, char* argv[]*/) {
     char* test6 = myalloc(a);
     myfree(test6);
     fprintf(stderr, "OK\n");
-    char* test7 = myalloc(c);
+    test7 = myalloc(c);
     myfree(test7);  */
 
     
