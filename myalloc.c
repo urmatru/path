@@ -109,7 +109,8 @@ static inline int is_heap_block_allocated(void) {
     return is_allocated(heap_block);
 }
 
-// func mmap call
+// inline set_size, add_size, merge_size
+
 
 void* mmap_call_func(size_t asize) {
     long raw_page_size = sysconf(_SC_PAGESIZE);
@@ -187,12 +188,13 @@ void myfree(void* ptr) {
 	block_mem_t* bmt_ptr = (block_mem_t*)ptr - 1; 
 
 	block_mem_t* next_addr = (block_mem_t*)((uint8_t*)bmt_ptr + get_size(bmt_ptr));
-	uint8_t* program_break_p = (uint8_t*)sbrk(0);
+    uint8_t* program_break_p = (uint8_t*)sbrk(0);
 	fprintf(stderr, "block address: %p, next_addr: %p, sbrk break point: %p\n\n", (void*)bmt_ptr, (void*)next_addr, (void*)program_break_p); 
 
 	int free_checker = 0;    
 
     if ((uint8_t*)next_addr != program_break_p) { // right                     
+        fprintf(stderr, "ADDRESS CHECK IN IF MYFREE: ");
         get_address(next_addr);
         if (!is_allocated((block_mem_t*)next_addr)) { // kakaya to huinya, when realloc + free, in sbrk memory
             free_checker = 1; // right
@@ -217,32 +219,41 @@ void myfree(void* ptr) {
 		switch(free_checker) {              				
 			case 1:	// right
                 prev_block = (block_mem_t*)((uint8_t*)bmt_ptr + get_size(bmt_ptr));
-                bmt_ptr->size = get_size(bmt_ptr) + get_size(prev_block);
+                bmt_ptr->size = ((get_size(bmt_ptr) + get_size(prev_block)) & SIZE_MASK) | (bmt_ptr->size & ~SIZE_MASK);
                 if ((uint8_t*)bmt_ptr + get_size(bmt_ptr) != program_break_p) {
                     block_mem_t* end_block = (block_mem_t*)((uint8_t*)bmt_ptr + get_size(bmt_ptr)); 
                     end_block->next_size = get_size(bmt_ptr);
                     make_next_free(end_block);
                 }
                 if ((uint8_t*)prev_block == (uint8_t*)heap_block)
-                heap_block = bmt_ptr;
+                heap_block = bmt_ptr;                  
 
                 np = get_links(prev_block);
 
-                if (prev_block == free_list_head) {
+                if (np->prev != NULL) { // no head
                     if (np->next != NULL) {
+                        get_links(np->next)->prev = np->prev; // change next ptr
+                    } 
+                    np2 = get_links(np->prev);                // change prev
+                    np2->next = np->next; 
+
+                } else {                // head, prev = NULL
+                    if (np->next != NULL) {             
                         np2 = get_links(np->next);
-                        np2->prev = bmt_ptr;
-                        free_list_head = bmt_ptr;        
-                    } else {
-                        free_list_head = bmt_ptr;
+                        np2->prev = bmt_ptr;    // next->prev =  bmt_ptr
                     }
+                    
                 }
+            
+                np = get_links(bmt_ptr);
+                np->next = free_list_head;
+                free_list_head = bmt_ptr;
 
 				fprintf(stderr, "case 1: size check: %zu\n", get_size(bmt_ptr));
                 break; 
             case 2: // left
                 next_block = (block_mem_t*)((uint8_t*)bmt_ptr - get_next_size(bmt_ptr));
-                next_block->size =  get_size(next_block) + get_size(bmt_ptr);                
+                next_block->size = ((get_size(next_block) + get_size(bmt_ptr)) & SIZE_MASK) | (next_block->size & ~SIZE_MASK);
                 if ((uint8_t*)next_addr != program_break_p) {
                     next_addr->next_size = get_size(next_block);
                     make_next_free((block_mem_t*)((uint8_t*)next_block + get_size(next_block))); // 0x39?
@@ -252,7 +263,7 @@ void myfree(void* ptr) {
             case 3: // both
                 next_block = (block_mem_t*)((uint8_t*)bmt_ptr - get_next_size(bmt_ptr));
                 prev_block = (block_mem_t*)((uint8_t*)bmt_ptr + get_size(bmt_ptr));
-                next_block->size = get_size(bmt_ptr) + get_size(prev_block) + get_size(next_block);
+                next_block->size = ((get_size(bmt_ptr) + get_size(prev_block) + get_size(next_block)) & SIZE_MASK) | (next_block->size & ~SIZE_MASK);
 
 				fprintf(stderr, "case 3: size check: %zu\n", get_size(next_block));
 
@@ -261,24 +272,19 @@ void myfree(void* ptr) {
                     next_addr->next_size = get_size(next_block);  
                     make_next_free(next_addr); 
                 }
+
+                
+
+                if (np->next != NULL) {
+                     np2 = get_links(np->next);
+                     np2->prev = bmt_ptr;
+                }
+                    
+                np = get_links(free_list_head);
+                np->prev = bmt_ptr;
+                free_list_head = bmt_ptr;
                 
                 np = get_links(prev_block);
-                free_links_t* np3 = get_links(next_block);
-                if (prev_block == free_list_head) {
-                    if (np->next != NULL) {
-                        np2 = get_links(np->next);
-                        np2->prev = next_block;
-                        free_list_head = next_block;
-                    }
-                } else if (next_block == free_list_head) {
-                    if (np3->next != NULL) {
-                        np2 = get_links(np3->next);
-                        np2->prev = next_block;
-                        free_list_head = next_block;
-                    }
-                } else {
-                        free_list_head = next_block;
-                }
 
                 break;
          }
@@ -335,16 +341,15 @@ void* myalloc(size_t size) {
                     }
                 }
                 size_t sbrk_size = needed_total - get_size(heap_block);
-                void* ptr = sbrk(sbrk_size); 
+                block_mem_t* ptr = sbrk(sbrk_size); 
                 if (ptr == (void*)-1) {
                     perror("sbrk allocate");
                     return NULL;
                 } 
                     fprintf(stderr, "sbrk(0) check after MALLOC TO HEAP BLOCK: %p\n", sbrk(0));
-                    heap_block->size += sbrk_size;
-                    make_allocated(heap_block);
-                    make_next_allocated(heap_block);
-                    return (void*)(heap_block + 1);
+                    heap_block->size =  ((get_size(heap_block) + sbrk_size) & SIZE_MASK) | (heap_block->size & ~SIZE_MASK); 
+                    make_allocated(ptr);
+                    return (void*)(ptr + 1);
             }
         }
 		if (asize < 128 * 1024) {
@@ -363,8 +368,12 @@ void* myalloc(size_t size) {
 			}
             heap_block = ptr;
 			fprintf(stderr, "PLUS asize: %zu,  sbrk(0) check after MALLOC: %p\n", sizeof(block_mem_t) + asize, sbrk(0));
-			ptr->size = asize + sizeof(block_mem_t);
+			// ptr->size = (asize + sizeof(block_mem_t)) | (ptr->size & ~SIZE_MASK); bad, question is memset + ptr->size = ... or ptr->size = without memset
+            ptr->size = asize + sizeof(block_mem_t); // + memset BETTER PROBABLY
+            memset(ptr, 0, sizeof(block_mem_t));
+            ptr->next_size = 0;
             make_allocated(ptr);
+            make_unmapped(ptr);
             make_next_allocated(ptr);
 			return (void*)(ptr + 1);
 	    } else {
@@ -392,7 +401,7 @@ void* myalloc(size_t size) {
                 make_next_allocated(bitted_part - 1); 
                 make_allocated(bitted_part - 1);
                 myfree(bitted_part);
-                free_block->size = (asize + sizeof(block_mem_t)) | (free_block->size & ~SIZE_MASK); // or get_size()
+                free_block->size = (asize + sizeof(block_mem_t)) | (free_block->size & ~SIZE_MASK); 
                 fprintf(stderr, "TESTIQ1\n");
                 return (void*)(free_block + 1); 
          } else if (free_size - needed_total < MIN_BLOCK_SIZE) {  
@@ -478,7 +487,7 @@ void* myrealloc(void* ptr, size_t size) {
                         if (is_allocated(next_addr)) {          // if asize >= 128 * 1024 фри блок искать не нужно
                             block_mem_t* free_block = free_block_finder(asize);      
                             if (free_block == NULL) {                                   // what if only one block in heap , but size < asize
-                                void* new_ptr = myalloc(asize);             // heap logic, ХМ, 
+                                void* new_ptr = myalloc(asize);             // heap logic 
                                 memcpy(new_ptr, ptr, asize);                              
                                 myfree(ptr);                                      
                                 return new_ptr;
@@ -516,7 +525,7 @@ void* myrealloc(void* ptr, size_t size) {
                                     make_allocated(bitted_part);
                                     make_next_allocated(bitted_part);
                                     myfree(bitted_part + 1);   // видимо это проще чем та хуйня в маллок
-                                    diff = (uint8_t*)bitted_part - (uint8_t*)next_addr; // isn't that next addr should auto convert to uint8_t*, repeat rules
+                                    diff = (uint8_t*)bitted_part - (uint8_t*)next_addr; //  repeat autoconvert rules
                                 } else {
                                     diff = total;
                                 }
@@ -702,12 +711,9 @@ int main(/*int argc, char* argv[]*/) {
             test9 = test9_tmp;
     } 
 
-    // sbrk call, realloc,  
-    // sbrk 0x4037ec8, next_addr 0x40bdb80, diff 548k bytes  
-    // reading next_addr - invalid read of size
-    // CAN'T SBRK? NEW MMAP.
-    
-    
+    fprintf(stderr, "TEST9 ADDRESS: ");
+    get_address((block_mem_t*)test9); 
+    fprintf(stderr, "TEST9 MAPPED?:%d\n", is_mapped((block_mem_t*)test9 - 1));
 
 
 
@@ -730,7 +736,9 @@ int main(/*int argc, char* argv[]*/) {
     test6 = myrealloc(test6, 330340);
     test8 = myrealloc(test8, 32);
     test9 = myrealloc(test9, 11111);
-    // is_allocated к некст адерсу у test8 читает не test9, хотя память старая от тест9 в фри листе. проблем не должно быть с чтением бита но есть походу
+    // 643 520 bytes diff 
+    // след блок к test8 был memcpy, нельзя читать чтоли 
+
     myfree(test8);
     myfree(test6);
 
