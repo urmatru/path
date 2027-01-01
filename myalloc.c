@@ -176,6 +176,7 @@ block_mem_t* free_block_finder(size_t required_size) {
 
 
 void myfree(void* ptr) {
+    fprintf(stderr, "BLOCK SIZE: %zu\n", get_size((block_mem_t*)ptr - 1));
 	if (ptr == NULL) return;
     if (!is_allocated((block_mem_t*)ptr - 1)) {
             fprintf(stderr, "double free detected\n");
@@ -194,25 +195,30 @@ void myfree(void* ptr) {
     uint8_t* program_break_p = (uint8_t*)sbrk(0);
 	fprintf(stderr, "block address: %p, next_addr: %p, sbrk break point: %p\n\n", (void*)bmt_ptr, (void*)next_addr, (void*)program_break_p); 
 
-    // ПРОВЕРИТЬ ПО ОТДЕЛЬНОСТИ
-
+    // program_break_p?
 
 	int free_checker = 0;    
 
     if ((uint8_t*)next_addr != program_break_p) { // right                     
         fprintf(stderr, "ADDRESS CHECK IN IF MYFREE: ");
         get_address(next_addr);
-        if (!is_allocated((block_mem_t*)next_addr)) { // kakaya to huinya, when realloc + free, in sbrk memory
+        if (!is_allocated((block_mem_t*)next_addr)) {   
             free_checker = 1; // right
         }   
     }
     
     if ((uint8_t*)bmt_ptr > heap_start) {
-        if (!is_next_allocated(bmt_ptr)) { 
+        if (!is_next_allocated(bmt_ptr)) {              // полдразумевается что любой блок имеет данные о next блоке включая сайз или только о занятости            
             if (free_checker == 1) {
                 free_checker = 3; // left, right
             } else {
-                free_checker = 2; // left 
+                free_checker = 2; // left              
+                                                        // бИТ ЗАНЯТОСТИ СТАВИТСЯ ВМЕСТЕ С САЙЗОМ
+                                                        // ЛОГИКА ФРИ НОРМАЛЬНАЯ
+                                                        // ЕСЛИ ТЕСТ8 РЕШАЕТ ЧТО ТЕСТ7 НЕ ФРИ ЗНАЧИТ ЛИБО НЕ ПОСТАВИЛСЯ БИТ ПРИ ОСВОБОЖДЕНИИ ФРИ
+                                                        // ЛИБО БИТ ЗАНЯТОСТИ КАК ТО ПЕРЕЗАПИСАЛСЯ НО ЭТО НЕ МОЖЕТ БЫТЬ
+                                                        
+
             }
         } 
     }
@@ -228,6 +234,7 @@ void myfree(void* ptr) {
                 bmt_ptr->size = ((get_size(bmt_ptr) + get_size(prev_block)) & SIZE_MASK) | (bmt_ptr->size & ~SIZE_MASK);
                 if ((uint8_t*)bmt_ptr + get_size(bmt_ptr) != program_break_p) {
                     block_mem_t* end_block = (block_mem_t*)((uint8_t*)bmt_ptr + get_size(bmt_ptr)); 
+                    fprintf(stderr, "end block = %zu + %zu \n  ", (uint8_t*)bmt_ptr,  get_size(bmt_ptr)  );
                     end_block->next_size = get_size(bmt_ptr); 
                     make_next_free(end_block);
                 }
@@ -262,11 +269,10 @@ void myfree(void* ptr) {
                 next_block->size = ((get_size(next_block) + get_size(bmt_ptr)) & SIZE_MASK) | (next_block->size & ~SIZE_MASK);
                 fprintf(stderr, "next_block->size = ((get_size(next_block)(%zu) + get_size(bmt_ptr)) & SIZE_MASK (%zu)) | (next_block->size & ~SIZE_MASK)\n", get_size(next_block),
                 get_size(next_block) & SIZE_MASK);
-                
-
 
                 if ((uint8_t*)next_addr != program_break_p) {
                     next_addr->next_size = get_size(next_block);
+                     
                     make_next_free((block_mem_t*)((uint8_t*)next_block + get_size(next_block))); // 0x39?
                 }
 				fprintf(stderr, "case 2: size check: %zu\n", get_size(next_block));
@@ -337,7 +343,7 @@ void myfree(void* ptr) {
                 next_addr->next_size = get_size(bmt_ptr);   
                 make_next_free(next_addr);  
             }
-            make_free(&bmt_ptr);  
+     make_free(&bmt_ptr);  
      }
 
     if (!free_checker) {
@@ -351,6 +357,9 @@ void myfree(void* ptr) {
             free_list_head = bmt_ptr; 
     } else {
             np = get_links(free_list_head);
+            if (free_list_head == NULL){
+                fprintf(stderr, "FHD IS NULL"); // БЛЯТЬ В КЕЙСЕ 2 ФРИ ЛИСТ ХЕД ОБНОВЛЯТЬ ТО НАДО НЕ
+            }
             np->prev = NULL;
     }
 
@@ -417,7 +426,6 @@ void* myalloc(size_t size) {
             ptr->next_size = 0;
             make_allocated(ptr);
             make_unmapped(ptr);
-            make_next_allocated(ptr);
             fprintf(stderr, "AFTER BITS SIZE CHECK IN SBRK: %zu", get_size(ptr));
 			return (void*)(ptr + 1);
 	    } else {
@@ -497,8 +505,9 @@ void* myrealloc(void* ptr, size_t size) {
           if (!is_mapped(bmt_ptr)) {
            // bmt_ptr->size = get_size(bmt_ptr) | asize + sizeof(block_mem_t);       25016, bit to 0
             size_t left_size = get_size((block_mem_t*)ptr - 1) - (asize + sizeof(block_mem_t));
+            fprintf(stderr, "size_t left size = get_size((block_mem_t*)ptr - 1)(%zu) - (asize(%zu) + sizeof(block_mem_t))(%zu)\n",  get_size((block_mem_t*)ptr - 1), asize,  sizeof(block_mem_t));
             bmt_ptr->size = asize + sizeof(block_mem_t) | (bmt_ptr->size & ~SIZE_MASK); // 25017, saves bit     
-           //maybe inline function, block_mem_t* bitted part definion inside maybe
+                
                 fprintf(stderr, "bitting in realloc\n");
                 void* bitted_part = (uint8_t*)bmt_ptr + asize + sizeof(block_mem_t); 
                 ((block_mem_t*)bitted_part)->size = left_size;
@@ -508,7 +517,12 @@ void* myrealloc(void* ptr, size_t size) {
                 make_allocated((block_mem_t*)bitted_part - 1);
                 make_unmapped((block_mem_t*)bitted_part - 1);
                 myfree(bitted_part);
+                // 
+
+
+
                 ((block_mem_t*)ptr - 1)->size = (asize + sizeof(block_mem_t)) | (((block_mem_t*)ptr - 1)->size & ~SIZE_MASK); 
+                
           } else { 
             mremap(ptr, get_size(bmt_ptr), asize + sizeof(block_mem_t), 0);
             bmt_ptr->size = asize + sizeof(block_mem_t) | (bmt_ptr->size & ~SIZE_MASK);     
@@ -536,7 +550,8 @@ void* myrealloc(void* ptr, size_t size) {
                     block_mem_t* next_addr = (block_mem_t*)((uint8_t*)bmt_ptr + get_size(bmt_ptr));
                     uint8_t* na_comp_temp = (uint8_t*)next_addr;
                     uint8_t* program_break_p = (uint8_t*)sbrk(0);
-                    if (na_comp_temp != program_break_p) { 
+                    if (na_comp_temp != program_break_p) {
+                        fprintf(stderr, "TEST STEP 1\n");
                         if (is_allocated(next_addr)) {          // if asize >= 128 * 1024 фри блок искать не нужно
                             block_mem_t* free_block = free_block_finder(asize);      
                             if (free_block == NULL) {                                   // what if only one block in heap , but size < asize
@@ -549,6 +564,7 @@ void* myrealloc(void* ptr, size_t size) {
                                 return (void*)(free_block + 1);
                             }
                         } else { // !is_allocated
+                        fprintf(stderr, "TEST STEP 2\n");
                             // + UPDATE FREE_LIST, LAST BLOCK BITTING
                 
                             size_t total = get_size(next_addr) + get_size(bmt_ptr);
@@ -741,8 +757,10 @@ int main(/*int argc, char* argv[]*/) {
     char* test12 = myalloc(size12);
     get_void_address(test12);
     fprintf(stderr, "-----\n");
-   // myfree(test10); 
+   // myfree(test10);
+    fprintf(stderr, "FREEEEEEEEEEEEEEEEEEE TEST7 STARTED!------------\n");
     myfree(test7); 
+    fprintf(stderr, "FREEEEEEEEEEEEEEEEEEE TEST7 OVER!------------\n");
     myfree(test12);         // free_list - 3 blocks, 33333/32/44404
 
    
@@ -782,22 +800,18 @@ int main(/*int argc, char* argv[]*/) {
 
     
     fprintf(stderr, "------FINAL REALLOCS TEST-----\n");
-    test6 = myrealloc(test6, 330340);// 
-    fprintf(stderr," TEST6 SIZE CHECK?: %zu\n", get_size((block_mem_t*)test6-1 ) );
-    test8 = myrealloc(test8, 32);   // 
-    fprintf(stderr," TEST8 SIZE CHECK?: %zu\n", get_size((block_mem_t*)test8-1 ) );
+    test6 = myrealloc(test6, 330340);// just remmap ok
+    fprintf(stderr, "------TEST8------------------- WITH  SIZE %zu\n", get_size((block_mem_t*)test8 - 1));
+    test8 = myrealloc(test8, 32);   // not ok, OLD SIZE :  2344, new block should be 48, left part should be 2296, OK
     test9 = myrealloc(test9, 11111); // 
-    fprintf(stderr," TEST9 SIZE CHECK?: %zu\n", get_size((block_mem_t*)test9-1 ) );
-    // 643 520 bytes diff 
-    // след блок к test8 был memcpy, нельзя читать чтоли 
-    // 2323 REALLOC 32
-    // БЛЯТЬ ЭТО ЖЕ ИЗИ?
-    // обычная проверка test9 на allocated
 
     //fprintf(stderr, "TEST9 ALLOCATED PERED MYFREE TEST8? %d\n", is_allocated((block_mem_t*)test9 - 1));
     
 
-    myfree(test8);
+    myfree(test8);    // перед 8 свободынй блок имеется и после тоже, это case 3, не 1, это во первых, зайдя в 1 рассчитывает мусорный сайз прев блока. 
+                      // то есть в структуе биттед блока не хватает сайз данных, хотя откуда 6565655 число ебанутое если есть 
+                      // начнем с того почему тест 7 для него занятый, имеет ли структура тест8 корректные данные о размере некст блока
+                      // откуда вообще должен браться next_size, только при освобождении?
     myfree(test6);
 
 
